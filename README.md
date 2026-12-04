@@ -44,20 +44,28 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
       <img src="docs/screenshots/update-prompt.png" alt="Klick Update Prompt" width="340" />
     </td>
   </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>Compact Mini-HUD Mode</strong><br/><br/>
+      <img src="docs/screenshots/mini-hud.png" alt="Klick Compact Mini-HUD" width="340" />
+    </td>
+  </tr>
 </table>
 
 ---
 
-## Pure Native Performance (`v1.1.0`)
+## Pure Native Performance (`v1.2.0`)
 
 Standalone native desktop auto-clicker built in **Rust** for instant startup, minimal footprint, and deterministic click timing across Windows, macOS, and Linux:
 
 - **Single Native Executable:** Ships as a standalone **`~5 MB`** binary with zero runtime dependencies or temporary extraction delays.
-- **Instant Launch & Live Telemetry:** Opens cleanly in under **`200 ms`** with a live CPS sparkline, per-run Fixed progress bar, breathing status pill, and crisp procedural vector header icons.
-- **Safe & Adaptive Workspace:** Inactive sections (`Fixed XY`, fixed repeat count, and `Humanizer` fields) collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
-- **Multi-Monitor Coordinate Picker:** Fullscreen crosshair overlay with a pulsing target ring and cursor-anchored coordinate pill that never straddles dual-monitor bezels.
+- **Instant Launch & Live Telemetry:** Opens cleanly in under **`200 ms`** with a live CPS sparkline (peak & average hover stats), per-run Fixed/Timer progress bar, breathing status pill, and live taskbar CPS title.
+- **Stop-After Timer & Multi-Point Sequences:** Run indefinitely, stop after a fixed click count, or auto-stop via **Timer** (`sec` / `min` / `hr`), plus pick ordered multi-point **Fixed XY** target sequences (up to 32 points).
+- **Compact Mini-HUD & Profile Sharing:** Collapse Klick into an always-on-top floating **Mini-HUD** bar anytime, import/export profiles as JSON, or launch straight into a preset/file via `--profile <Preset|File.json>`.
+- **Safe & Adaptive Workspace:** Inactive sections collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
+- **Multi-Monitor Coordinate Picker:** Fullscreen crosshair overlay with a pulsing target ring, cursor-anchored coordinate pill, and multi-monitor top-left corner failsafe.
 - **Follow Cursor & `10 ms` Default:** Ready immediately on launch to click at your pointer (`10 ms` / `~100 CPS`), scaling from `1 click/hour` up to **`1,000 CPS`** (`1 ms` interval).
-- **Zero-Delay Global Triggers & `Esc` Panic:** Press **`F6`** (`Toggle` or `Hold`), bind **Mouse4 / Mouse5** or Numpad keys via the keycap button, or press **`Esc`** / fling pointer to `(0, 0)` to stop immediately—even from fullscreen apps.
+- **Zero-Delay Global Triggers & `Esc` Panic:** Press **`F6`** (`Toggle` or `Hold`), bind **Mouse4 / Mouse5** or Numpad/punctuation keys via the keycap button, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
 
 ---
 
@@ -147,8 +155,8 @@ cargo run --release -- --smoke-test
 ```text
 Klick/
 ├── src/
-│   ├── main.rs                 # Entrypoint, CLI (--version / --smoke-test), eframe setup
-│   ├── meta.rs                 # App name, version (1.1.0), embedded icon
+│   ├── main.rs                 # Entrypoint, CLI (--version / --smoke-test / --profile), eframe setup
+│   ├── meta.rs                 # App name, version (1.2.0), embedded icon
 │   ├── core/
 │   │   ├── clicker.rs          # Lock-free telemetry, Humanizer worker, corner failsafe
 │   │   ├── config.rs           # Schema-validated persistent config & profile presets

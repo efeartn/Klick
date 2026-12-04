@@ -5,23 +5,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::hotkeys::normalize_binding;
-use crate::core::validation::{clamp_f64, to_interval_ms};
+use crate::core::validation::{clamp_f64, fmt_number, to_interval_ms};
 use crate::meta::APP_NAME;
 
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 pub const PROFILE_NAMES: [&str; 4] = ["Default", "Fast", "Humanized", "Custom"];
+pub const MAX_SEQUENCE_POINTS: usize = 32;
+
+fn default_duration_value() -> f64 {
+    60.0
+}
+
+fn default_duration_unit() -> String {
+    "sec".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProfileSettings {
     pub speed_value: f64,
     pub speed_unit: String,   // ms | sec | min | cps
-    pub repeat_mode: String,  // infinite | fixed
+    pub repeat_mode: String,  // infinite | fixed | timer
     pub repeat_count: u64,
-    pub button: String,       // left | right | middle
-    pub click_type: String,   // single | double
-    pub position_mode: String,// cursor | fixed
+    #[serde(default = "default_duration_value")]
+    pub duration_value: f64,
+    #[serde(default = "default_duration_unit")]
+    pub duration_unit: String, // sec | min | hr
+    pub button: String,        // left | right | middle
+    pub click_type: String,    // single | double
+    pub position_mode: String, // cursor | fixed
     pub fixed_x: i32,
     pub fixed_y: i32,
+    #[serde(default)]
+    pub points: Vec<(i32, i32)>,
     pub humanize: bool,
     pub jitter_pct: f64,
     pub hold_min_ms: f64,
@@ -36,11 +51,14 @@ impl Default for ProfileSettings {
             speed_unit: "ms".to_string(),
             repeat_mode: "infinite".to_string(),
             repeat_count: 10,
+            duration_value: 60.0,
+            duration_unit: "sec".to_string(),
             button: "left".to_string(),
             click_type: "single".to_string(),
             position_mode: "cursor".to_string(),
             fixed_x: 0,
             fixed_y: 0,
+            points: Vec::new(),
             humanize: false,
             jitter_pct: 15.0,
             hold_min_ms: 18.0,
@@ -58,10 +76,18 @@ impl ProfileSettings {
         if !matches!(self.speed_unit.as_str(), "ms" | "sec" | "min" | "cps") {
             self.speed_unit = "ms".to_string();
         }
-        if !matches!(self.repeat_mode.as_str(), "infinite" | "fixed") {
+        if !matches!(self.repeat_mode.as_str(), "infinite" | "fixed" | "timer") {
             self.repeat_mode = "infinite".to_string();
         }
         self.repeat_count = self.repeat_count.clamp(1, 10_000_000);
+        if !self.duration_value.is_finite() || self.duration_value <= 0.0 {
+            self.duration_value = 60.0;
+        } else {
+            self.duration_value = clamp_f64(self.duration_value, 0.1, 86_400.0);
+        }
+        if !matches!(self.duration_unit.as_str(), "sec" | "min" | "hr") {
+            self.duration_unit = "sec".to_string();
+        }
         if !matches!(self.button.as_str(), "left" | "right" | "middle") {
             self.button = "left".to_string();
         }
@@ -73,18 +99,23 @@ impl ProfileSettings {
         }
         self.fixed_x = self.fixed_x.clamp(-32768, 32767);
         self.fixed_y = self.fixed_y.clamp(-32768, 32767);
+        self.points.truncate(MAX_SEQUENCE_POINTS);
+        for (x, y) in &mut self.points {
+            *x = (*x).clamp(-32768, 32767);
+            *y = (*y).clamp(-32768, 32767);
+        }
         self.jitter_pct = if self.jitter_pct.is_finite() {
             clamp_f64(self.jitter_pct, 0.0, 80.0)
         } else {
             15.0
         };
         self.hold_min_ms = if self.hold_min_ms.is_finite() {
-            clamp_f64(self.hold_min_ms, 1.0, 500.0)
+            clamp_f64(self.hold_min_ms, 0.0, 500.0)
         } else {
             18.0
         };
         self.hold_max_ms = if self.hold_max_ms.is_finite() {
-            clamp_f64(self.hold_max_ms, 1.0, 500.0)
+            clamp_f64(self.hold_max_ms, 0.0, 500.0)
         } else {
             42.0
         };
@@ -113,6 +144,12 @@ impl ProfileSettings {
         } else if let Some(v) = obj.get("repeat_count").and_then(Value::as_i64) {
             out.repeat_count = v.max(1) as u64;
         }
+        if let Some(v) = obj.get("duration_value").and_then(Value::as_f64) {
+            out.duration_value = v;
+        }
+        if let Some(v) = obj.get("duration_unit").and_then(Value::as_str) {
+            out.duration_unit = v.to_string();
+        }
         if let Some(v) = obj.get("button").and_then(Value::as_str) {
             out.button = v.to_string();
         }
@@ -127,6 +164,20 @@ impl ProfileSettings {
         }
         if let Some(v) = obj.get("fixed_y").and_then(Value::as_i64) {
             out.fixed_y = v.clamp(-32768, 32767) as i32;
+        }
+        if let Some(arr) = obj.get("points").and_then(Value::as_array) {
+            for item in arr.iter().take(MAX_SEQUENCE_POINTS) {
+                if let Some(pair) = item.as_array() {
+                    if pair.len() == 2 {
+                        if let (Some(x), Some(y)) = (pair[0].as_i64(), pair[1].as_i64()) {
+                            out.points.push((
+                                x.clamp(-32768, 32767) as i32,
+                                y.clamp(-32768, 32767) as i32,
+                            ));
+                        }
+                    }
+                }
+            }
         }
         if let Some(v) = obj.get("humanize").and_then(Value::as_bool) {
             out.humanize = v;
@@ -149,6 +200,51 @@ impl ProfileSettings {
 
     pub fn interval_ms(&self) -> f64 {
         to_interval_ms(self.speed_value, &self.speed_unit)
+    }
+
+    pub fn duration_secs(&self) -> f64 {
+        let mult = match self.duration_unit.as_str() {
+            "min" => 60.0,
+            "hr" => 3600.0,
+            _ => 1.0,
+        };
+        clamp_f64(self.duration_value * mult, 1.0, 86_400.0)
+    }
+
+    pub fn summary(&self) -> String {
+        let unit = if self.speed_unit == "cps" {
+            "CPS"
+        } else {
+            &self.speed_unit
+        };
+        let rate = format!("{} {}", fmt_number(self.speed_value), unit);
+        let btn = match self.button.as_str() {
+            "right" => "Right",
+            "middle" => "Middle",
+            _ => "Left",
+        };
+        let cadence = if self.click_type == "double" {
+            "2x"
+        } else {
+            "1x"
+        };
+        let repeat = match self.repeat_mode.as_str() {
+            "fixed" => format!("Fixed {}", self.repeat_count),
+            "timer" => format!("Timer {} {}", fmt_number(self.duration_value), self.duration_unit),
+            _ => "Infinite".to_string(),
+        };
+        let mut parts = vec![rate, format!("{btn} {cadence}"), repeat];
+        if self.position_mode == "fixed" {
+            if self.points.len() >= 2 {
+                parts.push(format!("{} pts", self.points.len()));
+            } else {
+                parts.push(format!("({}, {})", self.fixed_x, self.fixed_y));
+            }
+        }
+        if self.humanize {
+            parts.push("Humanized".to_string());
+        }
+        parts.join(" · ")
     }
 }
 
@@ -321,6 +417,7 @@ impl AppConfig {
                 self.settings.button = "left".to_string();
                 self.settings.click_type = "single".to_string();
                 self.settings.position_mode = "cursor".to_string();
+                self.settings.points.clear();
                 self.settings.humanize = false;
             }
             "Fast" => {
@@ -351,7 +448,6 @@ impl AppConfig {
         self.settings.sanitize();
     }
 
-    #[allow(dead_code)]
     pub fn export_profile_json(&self) -> Result<String, String> {
         let mut root = Map::new();
         root.insert("schema".to_string(), Value::from(SCHEMA_VERSION));
@@ -363,15 +459,60 @@ impl AppConfig {
         serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())
     }
 
-    #[allow(dead_code)]
     pub fn import_profile_json(&mut self, raw: &str) -> Result<(), String> {
+        const PROFILE_KEYS: [&str; 17] = [
+            "speed_value",
+            "speed_unit",
+            "repeat_mode",
+            "repeat_count",
+            "duration_value",
+            "duration_unit",
+            "button",
+            "click_type",
+            "position_mode",
+            "fixed_x",
+            "fixed_y",
+            "points",
+            "humanize",
+            "jitter_pct",
+            "hold_min_ms",
+            "hold_max_ms",
+            "pos_jitter_px",
+        ];
         let val: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
         let settings_val = val.get("settings").unwrap_or(&val);
+        let Some(obj) = settings_val.as_object() else {
+            return Err("Expected a JSON object.".to_string());
+        };
+        if !PROFILE_KEYS.iter().any(|k| obj.contains_key(*k)) {
+            return Err("JSON does not contain any Klick profile settings.".to_string());
+        }
         let imported = ProfileSettings::from_json_lenient(settings_val);
         self.profile = "Custom".to_string();
         self.settings = imported.clone();
         self.custom = imported;
         Ok(())
+    }
+
+    pub fn apply_cli_profile(&mut self, spec: &str) -> Result<(), String> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return Err("Empty --profile argument.".to_string());
+        }
+        if let Some(&preset) = PROFILE_NAMES
+            .iter()
+            .find(|p| p.eq_ignore_ascii_case(trimmed))
+        {
+            self.apply_preset(preset);
+            return Ok(());
+        }
+        let path = Path::new(trimmed);
+        if path.is_file() {
+            let raw = fs::read_to_string(path)
+                .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+            return self.import_profile_json(&raw);
+        }
+        Err(format!("Profile or JSON file not found: {trimmed}"))
     }
 }
 
@@ -391,6 +532,8 @@ mod tests {
                 "speed_unit": "hours",
                 "position_mode": "invalid_mode",
                 "repeat_count": 999999999,
+                "duration_value": -2.0,
+                "duration_unit": "days",
                 "jitter_pct": 150.0,
                 "hold_min_ms": 80.0,
                 "hold_max_ms": 20.0,
@@ -406,6 +549,8 @@ mod tests {
         assert_eq!(cfg.settings.speed_unit, "ms");
         assert_eq!(cfg.settings.position_mode, "cursor");
         assert_eq!(cfg.settings.repeat_count, 10_000_000);
+        assert_eq!(cfg.settings.duration_value, 60.0);
+        assert_eq!(cfg.settings.duration_unit, "sec");
         assert_eq!(cfg.settings.jitter_pct, 80.0);
         assert_eq!(cfg.settings.hold_min_ms, 80.0);
         assert_eq!(cfg.settings.hold_max_ms, 80.0);
@@ -420,10 +565,50 @@ mod tests {
         assert_eq!(cfg.settings.speed_value, 500.0);
         cfg.apply_preset("Humanized");
         assert!(cfg.settings.humanize);
+
+        cfg.settings.repeat_mode = "timer".to_string();
+        cfg.settings.duration_value = 2.5;
+        cfg.settings.duration_unit = "min".to_string();
+        cfg.settings.position_mode = "fixed".to_string();
+        cfg.settings.points = vec![(100, 200), (450, 320)];
+        cfg.settings.hold_min_ms = 0.0;
+        cfg.settings.hold_max_ms = 0.0;
+
         let exported = cfg.export_profile_json().unwrap();
         let mut cfg2 = AppConfig::default();
         cfg2.import_profile_json(&exported).unwrap();
         assert_eq!(cfg2.profile, "Custom");
         assert!(cfg2.settings.humanize);
+        assert_eq!(cfg2.settings.repeat_mode, "timer");
+        assert!((cfg2.settings.duration_secs() - 150.0).abs() < 1e-6);
+        assert_eq!(cfg2.settings.points, vec![(100, 200), (450, 320)]);
+        assert_eq!(cfg2.settings.hold_min_ms, 0.0);
+        assert_eq!(cfg2.settings.hold_max_ms, 0.0);
+
+        assert!(cfg2.import_profile_json(r#"{"foo": 1}"#).is_err());
+    }
+
+    #[test]
+    fn cli_profile_applies_presets_and_files() {
+        let mut cfg = AppConfig::default();
+        cfg.apply_cli_profile("fast").unwrap();
+        assert_eq!(cfg.profile, "Fast");
+        assert_eq!(cfg.settings.speed_value, 500.0);
+
+        let dir = std::env::temp_dir().join("klick_test_cli_profile");
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("custom.json");
+        cfg.settings.repeat_mode = "timer".to_string();
+        cfg.settings.duration_value = 45.0;
+        fs::write(&file, cfg.export_profile_json().unwrap()).unwrap();
+
+        let mut cfg2 = AppConfig::default();
+        cfg2.apply_cli_profile(&file.to_string_lossy()).unwrap();
+        assert_eq!(cfg2.profile, "Custom");
+        assert_eq!(cfg2.settings.repeat_mode, "timer");
+        assert_eq!(cfg2.settings.duration_value, 45.0);
+        assert!(cfg2.apply_cli_profile("nonexistent_profile_xyz").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -482,13 +482,18 @@ if ($swapped) {
         try { [System.IO.File]::Delete($bakExe) } catch {}
     }
     if ($newVer) {
-        try {
-            $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick', $true)
-            if ($regKey) {
-                $regKey.SetValue('DisplayVersion', $newVer)
-                $regKey.Close()
-            }
-        } catch {}
+        foreach ($subPath in @(
+            'Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick',
+            'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1'
+        )) {
+            try {
+                $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subPath, $true)
+                if ($regKey) {
+                    $regKey.SetValue('DisplayVersion', $newVer)
+                    $regKey.Close()
+                }
+            } catch {}
+        }
     }
     Write-Log 'Update installed'
     if (-not $noRelaunch) {

@@ -19,6 +19,7 @@ pub struct CoordinatePicker {
     active: bool,
     opened_at: Instant,
     bounds: (i32, i32, i32, i32),
+    prompt_label: Option<String>,
 }
 
 impl CoordinatePicker {
@@ -27,6 +28,7 @@ impl CoordinatePicker {
             active: false,
             opened_at: Instant::now(),
             bounds: (0, 0, 1920, 1080),
+            prompt_label: None,
         }
     }
 
@@ -34,14 +36,16 @@ impl CoordinatePicker {
         self.active
     }
 
-    pub fn open(&mut self) {
+    pub fn open(&mut self, label: Option<String>) {
         self.bounds = virtual_screen_bounds().unwrap_or((0, 0, 1920, 1080));
         self.opened_at = Instant::now();
+        self.prompt_label = label;
         self.active = true;
     }
 
     pub fn cancel(&mut self) {
         self.active = false;
+        self.prompt_label = None;
     }
 
     pub fn show(&mut self, ctx: &egui::Context, backend: &Arc<dyn InputBackend>) -> PickerOutcome {
@@ -132,10 +136,16 @@ impl CoordinatePicker {
                     painter.circle_filled(local_cur, 2.5, Color32::WHITE);
 
                     // Cursor-anchored floating HUD pill (stays on the active monitor)
-                    let hud_text = format!(
-                        "X: {}  Y: {}  ·  Click to pick  ·  Esc / Right-click",
-                        global_pos.0, global_pos.1
-                    );
+                    let hud_text = match &self.prompt_label {
+                        Some(lbl) if !lbl.is_empty() => format!(
+                            "{lbl}  ·  X: {}  Y: {}  ·  Click to pick  ·  Esc / Right-click",
+                            global_pos.0, global_pos.1
+                        ),
+                        _ => format!(
+                            "X: {}  Y: {}  ·  Click to pick  ·  Esc / Right-click",
+                            global_pos.0, global_pos.1
+                        ),
+                    };
                     let font = FontId::monospace(12.0);
                     let text_col = Color32::from_rgb(0xEC, 0xED, 0xEF);
                     let galley = painter.layout_no_wrap(hud_text, font, text_col);
@@ -175,6 +185,7 @@ impl CoordinatePicker {
 
         if !matches!(outcome, PickerOutcome::Pending) {
             self.active = false;
+            self.prompt_label = None;
         }
         outcome
     }

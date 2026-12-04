@@ -20,7 +20,7 @@ pub fn allow_float(text: &str) -> bool {
                 }
             } else {
                 frac_digits += 1;
-                if frac_digits > 3 {
+                if frac_digits > 4 {
                     return false;
                 }
             }
@@ -112,7 +112,7 @@ pub fn sanitize_speed(text: &str, unit: &str) -> Option<f64> {
         return None;
     }
     let converted = from_interval_ms(to_interval_ms(v, unit), unit);
-    let rounded = (converted * 1000.0).round() / 1000.0;
+    let rounded = (converted * 10_000.0).round() / 10_000.0;
     if rounded > 0.0 {
         Some(rounded)
     } else {
@@ -124,7 +124,7 @@ pub fn fmt_number(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 {
         return format!("{}", v.round() as i64);
     }
-    let s = format!("{v:.3}");
+    let s = format!("{v:.4}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
@@ -141,14 +141,20 @@ pub fn fmt_with_commas(n: u64) -> String {
     out
 }
 
+#[allow(dead_code)]
 pub fn effective_rate_hint(value: f64, unit: &str) -> String {
+    effective_rate_hint_ex(value, unit, false)
+}
+
+pub fn effective_rate_hint_ex(value: f64, unit: &str, double_click: bool) -> String {
     let ms = to_interval_ms(value, unit);
     let cps = 1000.0 / ms;
-    if unit == "cps" {
+    let base = if unit == "cps" {
         if ms <= MIN_INTERVAL_MS + 1e-6 {
             "Base interval: 1 ms  (max 1,000 CPS)".to_string()
         } else {
-            format!("Base interval: {} ms  (max 1,000 CPS)", fmt_number(ms))
+            let clean_ms = (ms * 100.0).round() / 100.0;
+            format!("Base interval: {} ms  (max 1,000 CPS)", fmt_number(clean_ms))
         }
     } else if cps >= 1.0 {
         format!(
@@ -157,6 +163,19 @@ pub fn effective_rate_hint(value: f64, unit: &str) -> String {
         )
     } else {
         format!("Effective rate: ~{:.2} CPS  (min 1 ms)", cps)
+    };
+    if double_click {
+        let click_rate = cps * 2.0;
+        if click_rate >= 1.0 {
+            format!(
+                "{base}  ·  2x (~{} clicks/s)",
+                fmt_with_commas(click_rate.round() as u64)
+            )
+        } else {
+            format!("{base}  ·  2x ({click_rate:.2} clicks/s)")
+        }
+    } else {
+        base
     }
 }
 
@@ -177,18 +196,24 @@ mod tests {
     #[test]
     fn sanitize_and_format() {
         assert_eq!(sanitize_speed("10", "ms"), Some(10.0));
+        assert_eq!(sanitize_speed("0.0002", "min"), Some(0.0002));
         assert_eq!(sanitize_speed("0", "ms"), None);
         assert_eq!(sanitize_speed("-5", "cps"), None);
         assert_eq!(sanitize_speed("abc", "ms"), None);
         assert_eq!(fmt_number(10.0), "10");
         assert_eq!(fmt_number(12.5), "12.5");
+        assert_eq!(fmt_number(0.0002), "0.0002");
         assert_eq!(effective_rate_hint(10.0, "ms"), "Effective rate: ~100 CPS  (min 1 ms)");
+        assert_eq!(
+            effective_rate_hint_ex(10.0, "ms", true),
+            "Effective rate: ~100 CPS  (min 1 ms)  ·  2x (~200 clicks/s)"
+        );
     }
 
     #[test]
     fn input_filters() {
-        assert!(allow_float("12.345"));
-        assert!(!allow_float("12.3456"));
+        assert!(allow_float("12.3456"));
+        assert!(!allow_float("12.34567"));
         assert!(!allow_float("-1"));
         assert!(allow_uint("123456"));
         assert!(!allow_uint("-5"));

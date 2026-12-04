@@ -6,6 +6,7 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 
+use crate::core::validation::fmt_with_commas;
 use crate::ui::icons::{paint_header_icon, HeaderIconKind};
 use crate::ui::theme::Palette;
 
@@ -186,7 +187,7 @@ pub fn number_field(
     allow_fn: fn(&str) -> bool,
     enabled: bool,
     error_until: Option<Instant>,
-) -> (egui::Response, bool) {
+) -> (egui::Response, bool, i32) {
     let mut prev = text.clone();
     let is_err = error_until.is_some_and(|t| Instant::now() < t);
 
@@ -200,6 +201,7 @@ pub fn number_field(
     };
 
     let mut committed = false;
+    let mut arrow_step = 0i32;
     let resp = ui
         .allocate_ui_with_layout(
             Vec2::new(width, CONTROL_H),
@@ -221,13 +223,29 @@ pub fn number_field(
                             .interactive(enabled)
                             .desired_width(width - 14.0);
                         let r = ui.add(edit);
-                        if r.has_focus() && !is_err && enabled {
-                            ui.painter().rect_stroke(
-                                r.rect.expand2(Vec2::new(6.0, 5.0)),
-                                CornerRadius::same(7),
-                                Stroke::new(1.2_f32, p.accent),
-                                StrokeKind::Inside,
-                            );
+                        if r.has_focus() && enabled {
+                            if !is_err {
+                                ui.painter().rect_stroke(
+                                    r.rect.expand2(Vec2::new(6.0, 5.0)),
+                                    CornerRadius::same(7),
+                                    Stroke::new(1.2_f32, p.accent),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            let (up, down, shift) = ui.input(|i| {
+                                (
+                                    i.key_pressed(egui::Key::ArrowUp),
+                                    i.key_pressed(egui::Key::ArrowDown),
+                                    i.modifiers.shift,
+                                )
+                            });
+                            let mult = if shift { 10 } else { 1 };
+                            if up {
+                                arrow_step += mult;
+                            }
+                            if down {
+                                arrow_step -= mult;
+                            }
                         }
                         if r.changed() && !allow_fn(text) {
                             *text = prev.split_off(0);
@@ -244,7 +262,7 @@ pub fn number_field(
         )
         .inner;
 
-    (resp, committed)
+    (resp, committed, arrow_step)
 }
 
 pub fn ghost_button(
@@ -315,6 +333,40 @@ pub fn header_icon_button(
             .rect(rect, CornerRadius::same(7), fill, stroke, StrokeKind::Inside);
         let icon_color = if active { p.accent } else { p.text_muted };
         paint_header_icon(ui.painter(), rect, kind, icon_color, badge);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+pub fn compact_icon_button(
+    ui: &mut Ui,
+    p: &Palette,
+    kind: HeaderIconKind,
+    size: Vec2,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        size,
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if resp.hovered() && enabled {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            p.field_disabled
+        } else if resp.is_pointer_button_down_on() {
+            p.seg_selected
+        } else if resp.hovered() {
+            p.hover
+        } else {
+            p.field
+        };
+        let stroke = Stroke::new(1.0_f32, if enabled { p.border_strong } else { p.border });
+        ui.painter()
+            .rect(rect, CornerRadius::same(7), fill, stroke, StrokeKind::Inside);
+        let icon_color = if enabled { p.text_muted } else { p.text_faint };
+        paint_header_icon(ui.painter(), rect, kind, icon_color, None);
     }
     resp.on_hover_text(tooltip)
 }
@@ -567,5 +619,25 @@ pub fn cps_sparkline(
             );
         }
     }
-    resp.on_hover_text("Live CPS trend");
+    let mut peak = 0.0_f32;
+    let mut sum = 0.0_f32;
+    let mut non_zero_cnt = 0usize;
+    for &v in samples {
+        if v > 0.0 {
+            peak = peak.max(v);
+            sum += v;
+            non_zero_cnt += 1;
+        }
+    }
+    let tip = if peak > 0.0 && non_zero_cnt > 0 {
+        let avg = sum / non_zero_cnt as f32;
+        format!(
+            "Live CPS trend  ·  Peak: {}  ·  Avg: {}",
+            fmt_with_commas(peak.round() as u64),
+            fmt_with_commas(avg.round() as u64),
+        )
+    } else {
+        "Live CPS trend".to_string()
+    };
+    resp.on_hover_text(tip);
 }

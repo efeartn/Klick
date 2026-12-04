@@ -68,6 +68,19 @@ fn load_window_icon() -> Option<egui::IconData> {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        let _ = writeln!(
+            std::io::stdout(),
+            "{APP_NAME} v{VERSION}\n\
+             Usage: Klick [OPTIONS]\n\n\
+             Options:\n\
+             \x20 -h, --help                Show this help message\n\
+             \x20 -V, --version             Print version and exit\n\
+             \x20     --smoke-test          Run headless self-checks and exit\n\
+             \x20     --profile <NAME|JSON> Start with preset (Default|Fast|Humanized|Custom) or JSON file"
+        );
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         let _ = writeln!(std::io::stdout(), "{APP_NAME} v{VERSION}");
         return Ok(());
@@ -82,6 +95,7 @@ fn main() -> eframe::Result<()> {
     let mut preview_theme: Option<String> = None;
     let mut preview_dialog: Option<String> = None;
     let mut screenshot_out: Option<PathBuf> = None;
+    let mut profile: Option<String> = None;
     let mut idx = 1;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -97,6 +111,10 @@ fn main() -> eframe::Result<()> {
                 screenshot_out = Some(PathBuf::from(&args[idx + 1]));
                 idx += 2;
             }
+            "--profile" if idx + 1 < args.len() => {
+                profile = Some(args[idx + 1].clone());
+                idx += 2;
+            }
             _ => idx += 1,
         }
     }
@@ -104,7 +122,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = ViewportBuilder::default()
         .with_title(APP_NAME)
         .with_inner_size(Vec2::new(WINDOW_WIDTH, 560.0))
-        .with_min_inner_size(Vec2::new(WINDOW_WIDTH, 440.0))
+        .with_min_inner_size(Vec2::new(320.0, 56.0))
         .with_resizable(true);
 
     if let Some(icon) = load_window_icon() {
@@ -127,6 +145,7 @@ fn main() -> eframe::Result<()> {
                     preview_theme,
                     preview_dialog,
                     screenshot_out,
+                    profile,
                 },
             )))
         }),

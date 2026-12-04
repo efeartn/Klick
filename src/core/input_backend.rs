@@ -37,6 +37,9 @@ pub trait InputBackend: Send + Sync {
     fn move_to(&self, x: i32, y: i32);
     fn move_relative(&self, _dx: i32, _dy: i32) {}
     fn position(&self) -> Option<(i32, i32)>;
+    fn virtual_origin(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 // ── Dummy Backend (unit tests & CLI smoke-test) ─────────────────────────────
@@ -53,6 +56,7 @@ pub enum DummyEvent {
 pub struct DummyBackend {
     events: Mutex<Vec<DummyEvent>>,
     cursor: Mutex<Option<(i32, i32)>>,
+    virtual_origin: Mutex<Option<(i32, i32)>>,
 }
 
 impl DummyBackend {
@@ -60,6 +64,7 @@ impl DummyBackend {
         Self {
             events: Mutex::new(Vec::new()),
             cursor: Mutex::new(Some(initial_pos)),
+            virtual_origin: Mutex::new(Some((0, 0))),
         }
     }
 
@@ -68,6 +73,16 @@ impl DummyBackend {
         Self {
             events: Mutex::new(Vec::new()),
             cursor: Mutex::new(None),
+            virtual_origin: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_virtual_origin(initial_pos: (i32, i32), origin: (i32, i32)) -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            cursor: Mutex::new(Some(initial_pos)),
+            virtual_origin: Mutex::new(Some(origin)),
         }
     }
 
@@ -125,6 +140,10 @@ impl InputBackend for DummyBackend {
 
     fn position(&self) -> Option<(i32, i32)> {
         *self.cursor.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn virtual_origin(&self) -> Option<(i32, i32)> {
+        *self.virtual_origin.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -213,6 +232,10 @@ mod platform {
             } else {
                 None
             }
+        }
+
+        fn virtual_origin(&self) -> Option<(i32, i32)> {
+            crate::core::system::virtual_screen_bounds().map(|(l, t, _, _)| (l, t))
         }
     }
 }
@@ -358,6 +381,10 @@ mod platform {
 
         fn position(&self) -> Option<(i32, i32)> {
             Self::cursor_point().map(|p| (p.x.round() as i32, p.y.round() as i32))
+        }
+
+        fn virtual_origin(&self) -> Option<(i32, i32)> {
+            crate::core::system::virtual_screen_bounds().map(|(l, t, _, _)| (l, t))
         }
     }
 }
@@ -537,6 +564,10 @@ mod platform {
             let (conn, root) = guard.as_ref()?;
             let reply = query_pointer(conn, *root).ok()?.reply().ok()?;
             Some((reply.root_x as i32, reply.root_y as i32))
+        }
+
+        fn virtual_origin(&self) -> Option<(i32, i32)> {
+            virtual_screen_bounds().map(|(l, t, _, _)| (l, t))
         }
     }
 }

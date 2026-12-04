@@ -11,8 +11,8 @@ use eframe::egui::{
     SystemTheme, TextureHandle, Ui, Vec2, ViewportCommand,
 };
 
-use crate::core::clicker::{ClickEngine, ClickSettings, StopReason};
-use crate::core::config::{AppConfig, PROFILE_NAMES};
+use crate::core::clicker::{ClickEngine, ClickSettings, EngineSnapshot, StopReason};
+use crate::core::config::{AppConfig, MAX_SEQUENCE_POINTS, PROFILE_NAMES};
 use crate::core::hotkeys::{
     conflicts_with_numeric_entry, display_name as hotkey_display_name, TriggerEvent,
     TriggerListener,
@@ -23,7 +23,7 @@ use crate::core::sound::play_cue;
 use crate::core::system::startup_warnings;
 use crate::core::updater::{self, ReleaseInfo};
 use crate::core::validation::{
-    allow_float, allow_int, allow_uint, effective_rate_hint, fmt_number, fmt_with_commas,
+    allow_float, allow_int, allow_uint, effective_rate_hint_ex, fmt_number, fmt_with_commas,
     parse_float, parse_int, sanitize_speed, to_interval_ms,
 };
 use crate::meta::{APP_EXE, APP_NAME, ICON_PNG, SETUP_EXE, VERSION};
@@ -31,9 +31,10 @@ use crate::ui::icons::HeaderIconKind;
 use crate::ui::picker::{CoordinatePicker, PickerOutcome};
 use crate::ui::theme::{apply_visuals, install_native_fonts, system_prefers_dark, Palette};
 use crate::ui::widgets::{
-    accent_button, card_frame, cps_sparkline, ghost_button, header_icon_button, keycap_button,
-    number_field, row_label, section_title, segmented_control, status_pill, toggle_switch,
-    warning_button, StatusPillState, CONTROL_H, WINDOW_WIDTH,
+    accent_button, card_frame, compact_icon_button, cps_sparkline, ghost_button,
+    header_icon_button, keycap_button, number_field, row_label, section_title,
+    segmented_control, status_pill, toggle_switch, warning_button, StatusPillState, CONTROL_H,
+    WINDOW_WIDTH,
 };
 
 const STARTUP_UPDATE_DELAY_MS: u64 = 600;
@@ -69,6 +70,51 @@ impl SpeedUnit {
 enum RepeatMode {
     Infinite,
     Fixed,
+    Timer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DurationUnit {
+    Sec,
+    Min,
+    Hr,
+}
+
+impl DurationUnit {
+    fn from_cfg(s: &str) -> Self {
+        match s {
+            "min" => Self::Min,
+            "hr" => Self::Hr,
+            _ => Self::Sec,
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sec => "sec",
+            Self::Min => "min",
+            Self::Hr => "hr",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerTarget {
+    SingleFixed,
+    AppendSequence,
+    ReplaceSequence(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutSig {
+    mini_hud: bool,
+    banner: bool,
+    repeat_extra: bool,
+    fixed_xy: bool,
+    point_count: usize,
+    humanize: bool,
+    modal: bool,
+    progress_bar: bool,
+    hold_capped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,12 +206,14 @@ struct BannerState {
 enum ModalDialog {
     UpdatePrompt { release: ReleaseInfo },
     SetupPrompt { create_desktop_shortcut: bool, has_local: bool, portable_ok: bool },
+    ProfileIO { json_buf: String, copied_until: Option<Instant>, error: Option<String> },
 }
 
 pub struct StartupOptions {
     pub preview_theme: Option<String>,
     pub preview_dialog: Option<String>,
     pub screenshot_out: Option<PathBuf>,
+    pub profile: Option<String>,
 }
 
 pub struct KlickApp {
@@ -178,12 +226,15 @@ pub struct KlickApp {
 
     logo_texture: Option<TextureHandle>,
     picker: CoordinatePicker,
+    picker_target: PickerTarget,
 
     // UI text buffers + validation error flash timestamps
     speed_buf: String,
     speed_err: Option<Instant>,
     repeat_buf: String,
     repeat_err: Option<Instant>,
+    duration_buf: String,
+    duration_err: Option<Instant>,
     x_buf: String,
     y_buf: String,
     coords_err: Option<Instant>,
@@ -195,15 +246,21 @@ pub struct KlickApp {
 
     // Runtime & status
     trigger_is_hold: Arc<AtomicBool>,
+    sound_cue_atomic: Arc<AtomicBool>,
     pending_start_at: Option<Instant>,
     cps_history: VecDeque<f32>,
     last_cps_sample: Instant,
     recording_hotkey: bool,
     any_field_focused: bool,
+    mini_hud: bool,
+    saved_full_h: f32,
+    saved_aot_before_hud: Option<bool>,
+    last_window_title: String,
+    last_title_update: Instant,
     last_os_dark: Option<bool>,
     last_theme_mode: String,
     last_target_h: f32,
-    last_layout_sig: Option<(bool, bool, bool, bool, bool, bool)>,
+    last_layout_sig: Option<LayoutSig>,
     auto_resize_frames: u8,
     platform_warnings_checked: bool,
 
@@ -243,6 +300,22 @@ impl KlickApp {
             }
         }
 
+        let mut startup_banner: Option<BannerState> = None;
+        if let Some(spec) = &opts.profile {
+            if let Err(err) = config.apply_cli_profile(spec) {
+                startup_banner = Some(BannerState {
+                    title: "Could not load --profile".to_string(),
+                    detail: err,
+                    tone: BannerTone::Danger,
+                    progress: None,
+                    actions: vec![("Dismiss", BannerAction::Dismiss, false)],
+                    auto_hide_at: None,
+                });
+            }
+        }
+
+        let mini_hud = opts.preview_dialog.as_deref() == Some("minihud");
+
         let pal = Palette::for_mode(&config.theme, &cc.egui_ctx);
         apply_visuals(&cc.egui_ctx, pal);
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::SetTheme(
@@ -252,12 +325,25 @@ impl KlickApp {
                 SystemTheme::Light
             },
         ));
-        cc.egui_ctx
-            .send_viewport_cmd(ViewportCommand::WindowLevel(if config.always_on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
+        if mini_hud {
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(320.0, 56.0)));
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 60.0)));
+        } else {
+            cc.egui_ctx
+                .send_viewport_cmd(ViewportCommand::WindowLevel(if config.always_on_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                }));
+            cc.egui_ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+                WINDOW_WIDTH,
+                440.0,
+            )));
+        }
 
         let logo_texture = decode_logo_texture(&cc.egui_ctx);
         let (events_tx, events_rx) = mpsc::channel();
@@ -278,16 +364,21 @@ impl KlickApp {
         let engine_for_hk = Arc::clone(&engine);
         let trigger_is_hold = Arc::new(AtomicBool::new(config.trigger_mode == "hold"));
         let hold_for_hk = Arc::clone(&trigger_is_hold);
+        let sound_cue_atomic = Arc::new(AtomicBool::new(config.sound_cue));
+        let sound_for_hk = Arc::clone(&sound_cue_atomic);
         let hotkeys = TriggerListener::new(
             &config.hotkey,
             Arc::new(move |ev| {
                 // Stop engine directly on listener thread for sub-ms Panic / Hold release latency.
-                match &ev {
+                let stopped = match &ev {
                     TriggerEvent::Panic => engine_for_hk.stop(false),
                     TriggerEvent::Up if hold_for_hk.load(Ordering::Acquire) => {
-                        engine_for_hk.stop(false);
+                        engine_for_hk.stop(false)
                     }
-                    _ => {}
+                    _ => false,
+                };
+                if stopped {
+                    play_cue(false, sound_for_hk.load(Ordering::Acquire));
                 }
                 let _ = tx_hk.send(AppEvent::Hotkey(ev));
                 egui_for_hk.request_repaint();
@@ -307,9 +398,14 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Faster startup and lower idle RAM\n- Crisp Carbon & Precision Emerald polish\n- Seamless cross-platform CI verification".to_string(),
+                    notes: "### Highlights\n- Stop-After Timer & Compact Mini-HUD bar\n- Multi-Point Fixed XY click sequences\n- Profile JSON sharing & --profile CLI flag".to_string(),
                     assets: vec![],
                 },
+            }),
+            Some("profile") => Some(ModalDialog::ProfileIO {
+                json_buf: config.export_profile_json().unwrap_or_default(),
+                copied_until: None,
+                error: None,
             }),
             _ => None,
         };
@@ -323,7 +419,7 @@ impl KlickApp {
                 auto_hide_at: None,
             })
         } else {
-            None
+            startup_banner
         };
 
         let startup_check_at = if !preview_mode && config.auto_update_check {
@@ -336,12 +432,14 @@ impl KlickApp {
         Self {
             speed_buf: fmt_number(s.speed_value),
             repeat_buf: s.repeat_count.to_string(),
+            duration_buf: fmt_number(s.duration_value),
             x_buf: s.fixed_x.to_string(),
             y_buf: s.fixed_y.to_string(),
             jitter_buf: fmt_number(s.jitter_pct),
             pos_jitter_buf: s.pos_jitter_px.to_string(),
             hold_min_buf: fmt_number(s.hold_min_ms),
             hold_max_buf: fmt_number(s.hold_max_ms),
+            saved_aot_before_hud: mini_hud.then_some(config.always_on_top),
             config,
             backend,
             engine,
@@ -350,21 +448,28 @@ impl KlickApp {
             events_rx,
             logo_texture,
             picker: CoordinatePicker::new(),
+            picker_target: PickerTarget::SingleFixed,
             speed_err: None,
             repeat_err: None,
+            duration_err: None,
             coords_err: None,
             human_err: None,
             trigger_is_hold,
+            sound_cue_atomic,
             pending_start_at: None,
             cps_history: VecDeque::with_capacity(36),
             last_cps_sample: Instant::now(),
             recording_hotkey: false,
             any_field_focused: false,
+            mini_hud,
+            saved_full_h: 560.0,
+            last_window_title: APP_NAME.to_string(),
+            last_title_update: Instant::now(),
             last_os_dark: Some(pal.is_dark),
             last_theme_mode: String::new(),
-            last_target_h: 0.0,
+            last_target_h: if mini_hud { 60.0 } else { 0.0 },
             last_layout_sig: None,
-            auto_resize_frames: 3,
+            auto_resize_frames: if mini_hud { 0 } else { 3 },
             platform_warnings_checked: preview_mode,
             startup_check_at,
             update_busy: false,
@@ -387,6 +492,7 @@ impl KlickApp {
         let s = &self.config.settings;
         self.speed_buf = fmt_number(s.speed_value);
         self.repeat_buf = s.repeat_count.to_string();
+        self.duration_buf = fmt_number(s.duration_value);
         self.x_buf = s.fixed_x.to_string();
         self.y_buf = s.fixed_y.to_string();
         self.jitter_buf = fmt_number(s.jitter_pct);
@@ -398,6 +504,7 @@ impl KlickApp {
     fn commit_all_fields(&mut self) {
         self.commit_speed();
         self.commit_repeat();
+        self.commit_duration();
         self.commit_coords();
         self.commit_humanizer();
     }
@@ -431,6 +538,22 @@ impl KlickApp {
         self.repeat_buf = self.config.settings.repeat_count.to_string();
     }
 
+    fn commit_duration(&mut self) {
+        if let Some(val) = parse_float(&self.duration_buf) {
+            if val > 0.0 {
+                let clamped = (val.clamp(0.1, 86_400.0) * 100.0).round() / 100.0;
+                if (clamped - self.config.settings.duration_value).abs() > 1e-6 {
+                    self.config.settings.duration_value = clamped;
+                    self.mark_custom();
+                }
+                self.duration_buf = fmt_number(clamped);
+                return;
+            }
+        }
+        self.duration_err = Some(Instant::now() + Duration::from_millis(850));
+        self.duration_buf = fmt_number(self.config.settings.duration_value);
+    }
+
     fn commit_coords(&mut self) {
         let x = parse_int(&self.x_buf);
         let y = parse_int(&self.y_buf);
@@ -459,8 +582,8 @@ impl KlickApp {
         if let (Some(jv), Some(pjv), Some(minv), Some(maxv)) = (j, pj, hmin, hmax) {
             let j_c = jv.clamp(0.0, 80.0);
             let pj_c = pjv.clamp(0, 50);
-            let mut lo = minv.clamp(1.0, 500.0);
-            let mut hi = maxv.clamp(1.0, 500.0);
+            let mut lo = minv.clamp(0.0, 500.0);
+            let mut hi = maxv.clamp(0.0, 500.0);
             if lo > hi {
                 std::mem::swap(&mut lo, &mut hi);
             }
@@ -482,6 +605,23 @@ impl KlickApp {
         }
     }
 
+    fn step_int_buf(buf: &mut String, fallback: i32, delta: i32, min: i32, max: i32) {
+        let cur = parse_int(buf).unwrap_or(fallback);
+        let next = cur.saturating_add(delta).clamp(min, max);
+        *buf = next.to_string();
+    }
+
+    fn step_float_buf(buf: &mut String, fallback: f64, delta: i32, min: f64, max: f64) {
+        let cur = parse_float(buf).unwrap_or(fallback);
+        let step_unit = if (cur < 1.0 && delta < 0) || (cur < 0.99 && delta > 0) {
+            0.1
+        } else {
+            1.0
+        };
+        let next = ((cur + (delta as f64) * step_unit).clamp(min, max) * 10_000.0).round() / 10_000.0;
+        *buf = fmt_number(next);
+    }
+
     fn mark_custom(&mut self) {
         self.config.profile = "Custom".to_string();
         self.config.custom = self.config.settings.clone();
@@ -492,6 +632,15 @@ impl KlickApp {
 
     fn build_click_settings(&self) -> ClickSettings {
         let s = &self.config.settings;
+        let (fixed_position, sequence_points) = if s.position_mode == "fixed" {
+            if s.points.len() >= 2 {
+                (None, s.points.clone())
+            } else {
+                (Some((s.fixed_x, s.fixed_y)), Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        };
         ClickSettings {
             interval_ms: s.interval_ms(),
             button: MouseButton::from_str_lossy(&s.button),
@@ -501,11 +650,13 @@ impl KlickApp {
             } else {
                 0
             },
-            fixed_position: if s.position_mode == "fixed" {
-                Some((s.fixed_x, s.fixed_y))
+            max_duration_secs: if s.repeat_mode == "timer" {
+                s.duration_secs()
             } else {
-                None
+                0.0
             },
+            fixed_position,
+            sequence_points,
             humanize: s.humanize,
             jitter_pct: s.jitter_pct,
             hold_min_ms: s.hold_min_ms,
@@ -554,9 +705,7 @@ impl KlickApp {
 
     fn stop_clicking(&mut self, wait: bool) {
         self.pending_start_at = None;
-        let was_active = self.engine.is_active();
-        self.engine.stop(wait);
-        if was_active {
+        if self.engine.stop(wait) {
             play_cue(false, self.config.sound_cue);
         }
     }
@@ -566,6 +715,70 @@ impl KlickApp {
             self.stop_clicking(false);
         } else {
             self.start_clicking();
+        }
+    }
+
+    fn enter_mini_hud(&mut self, ctx: &egui::Context) {
+        if self.mini_hud {
+            return;
+        }
+        self.modal = None;
+        if self.last_target_h > 400.0 {
+            self.saved_full_h = self.last_target_h;
+        }
+        self.saved_aot_before_hud = Some(self.config.always_on_top);
+        self.mini_hud = true;
+        self.last_target_h = 0.0;
+        self.auto_resize_frames = 3;
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(320.0, 56.0)));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 60.0)));
+    }
+
+    fn exit_mini_hud(&mut self, ctx: &egui::Context) {
+        if !self.mini_hud {
+            return;
+        }
+        self.mini_hud = false;
+        let restore_aot = self
+            .saved_aot_before_hud
+            .take()
+            .unwrap_or(self.config.always_on_top);
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if restore_aot {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+            WINDOW_WIDTH,
+            440.0,
+        )));
+        let restore_h = self.saved_full_h.clamp(490.0, 880.0);
+        self.last_target_h = 0.0;
+        self.auto_resize_frames = 3;
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+            WINDOW_WIDTH,
+            restore_h,
+        )));
+    }
+
+    fn sync_window_title(&mut self, ctx: &egui::Context, snap: &EngineSnapshot) {
+        let next = if snap.active {
+            if self.last_title_update.elapsed() < Duration::from_millis(400)
+                && self.last_window_title.contains("Running")
+            {
+                return;
+            }
+            format!("{APP_NAME} — Running ({} CPS)", fmt_with_commas(snap.cps as u64))
+        } else if self.pending_start_at.is_some() {
+            format!("{APP_NAME} — Arming...")
+        } else {
+            APP_NAME.to_string()
+        };
+        if next != self.last_window_title {
+            self.last_window_title = next.clone();
+            self.last_title_update = Instant::now();
+            ctx.send_viewport_cmd(ViewportCommand::Title(next));
         }
     }
 
@@ -602,7 +815,7 @@ impl KlickApp {
                     if reason == StopReason::Failsafe {
                         self.banner = Some(BannerState {
                             title: "Emergency Failsafe Triggered".to_string(),
-                            detail: "Pointer entered top-left corner (0, 0).".to_string(),
+                            detail: "Pointer entered top-left screen corner.".to_string(),
                             tone: BannerTone::Danger,
                             progress: None,
                             actions: vec![("Dismiss", BannerAction::Dismiss, false)],
@@ -1231,6 +1444,19 @@ impl KlickApp {
                     self.check_for_updates(true, ctx);
                 }
 
+                if header_icon_button(
+                    ui,
+                    p,
+                    HeaderIconKind::MiniHud,
+                    false,
+                    None,
+                    "Switch to compact Mini-HUD bar",
+                )
+                .clicked()
+                {
+                    self.enter_mini_hud(ctx);
+                }
+
                 let pin_kind = if self.config.always_on_top {
                     HeaderIconKind::PinOn
                 } else {
@@ -1296,6 +1522,8 @@ impl KlickApp {
                 .clicked()
                 {
                     self.config.sound_cue = !self.config.sound_cue;
+                    self.sound_cue_atomic
+                        .store(self.config.sound_cue, Ordering::Release);
                     if self.config.sound_cue {
                         play_cue(true, true);
                     }
@@ -1385,6 +1613,112 @@ impl KlickApp {
         ui.add_space(8.0);
     }
 
+    fn render_mini_hud(&mut self, ui: &mut Ui, p: &Palette, ctx: &egui::Context) {
+        let snap = self.engine.snapshot();
+        let active = snap.active;
+        let arming = self.pending_start_at.is_some();
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(tex) = &self.logo_texture {
+                ui.image((tex.id(), Vec2::splat(20.0)));
+            }
+            ui.label(
+                RichText::new(fmt_with_commas(snap.cps as u64))
+                    .font(FontId::monospace(20.0))
+                    .strong()
+                    .color(if active { p.accent } else { p.text }),
+            );
+            let sub = if snap.target > 0 {
+                format!("{}/{}", fmt_with_commas(snap.run_clicks), fmt_with_commas(snap.target))
+            } else if snap.target_duration_secs > 0.0 {
+                let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
+                format!("{rem:.1}s")
+            } else {
+                "CPS".to_string()
+            };
+            ui.label(
+                RichText::new(sub)
+                    .font(FontId::monospace(11.0))
+                    .color(p.text_muted),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if compact_icon_button(
+                    ui,
+                    p,
+                    HeaderIconKind::ExpandHud,
+                    Vec2::new(28.0, 30.0),
+                    true,
+                    "Expand back to full window",
+                )
+                .clicked()
+                {
+                    self.exit_mini_hud(ctx);
+                }
+
+                if let Some(deadline) = self.pending_start_at {
+                    let rem = deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_secs_f32()
+                        .max(0.1);
+                    if warning_button(
+                        ui,
+                        p,
+                        &format!("{rem:.1}s"),
+                        Vec2::new(72.0, 30.0),
+                        12.0,
+                        7,
+                    )
+                    .on_hover_text("Click to cancel pending start")
+                    .clicked()
+                    {
+                        self.start_from_ui();
+                    }
+                } else {
+                    let lbl = if active { "STOP" } else { "START" };
+                    if accent_button(ui, p, lbl, Vec2::new(72.0, 30.0), active, 12.0, 7)
+                        .clicked()
+                    {
+                        self.start_from_ui();
+                    }
+                }
+
+                let pill_state = if active {
+                    StatusPillState::Running
+                } else if arming {
+                    StatusPillState::Arming
+                } else {
+                    StatusPillState::Ready
+                };
+                status_pill(ui, p, pill_state);
+            });
+        });
+
+        let progress_frac = if snap.target > 0 {
+            Some((snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0))
+        } else if snap.target_duration_secs > 0.0 {
+            Some((snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0))
+        } else {
+            None
+        };
+        if let Some(frac) = progress_frac {
+            ui.add_space(4.0);
+            let bar_w = ui.available_width();
+            let (bar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(2), p.field);
+            if frac > 0.0 {
+                let mut fill_rect = bar_rect;
+                fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
+                ui.painter()
+                    .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
+            }
+        }
+    }
+
     fn render_telemetry_card(&mut self, ui: &mut Ui, p: &Palette) {
         let snap = self.engine.snapshot();
         let active = snap.active;
@@ -1435,20 +1769,38 @@ impl KlickApp {
                             );
                         }
 
-                        let d = snap.elapsed_secs;
-                        let mins = (d as u64) / 60;
-                        let secs = d - (mins * 60) as f64;
-                        ui.label(
-                            RichText::new(format!("· {mins:02}:{secs:04.1}"))
+                        if snap.target_duration_secs > 0.0 {
+                            let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "· {} / {}",
+                                    fmt_elapsed(snap.elapsed_secs),
+                                    fmt_elapsed(snap.target_duration_secs),
+                                ))
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_faint),
-                        )
-                        .on_hover_text("Elapsed run duration");
+                            )
+                            .on_hover_text(format!("Time remaining: {:.1} s", rem));
+                        } else {
+                            ui.label(
+                                RichText::new(format!("· {}", fmt_elapsed(snap.elapsed_secs)))
+                                    .font(FontId::monospace(11.0))
+                                    .color(p.text_faint),
+                            )
+                            .on_hover_text("Elapsed run duration");
+                        }
                     });
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ghost_button(ui, p, "Reset", Vec2::new(60.0, 28.0), true)
+                    let can_reset = !active
+                        && (snap.total > 0
+                            || snap.run_clicks > 0
+                            || snap.target > 0
+                            || snap.target_duration_secs > 0.0
+                            || snap.elapsed_secs > 0.0
+                            || !self.cps_history.is_empty());
+                    if ghost_button(ui, p, "Reset", Vec2::new(60.0, 28.0), can_reset)
                         .on_hover_text("Reset click counter and timer")
                         .clicked()
                     {
@@ -1463,14 +1815,22 @@ impl KlickApp {
                 });
             });
 
-            if snap.target > 0 {
+            let progress_frac = if snap.target > 0 {
+                Some((snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0))
+            } else if snap.target_duration_secs > 0.0 {
+                Some(
+                    (snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0),
+                )
+            } else {
+                None
+            };
+            if let Some(frac) = progress_frac {
                 ui.add_space(6.0);
                 let bar_w = ui.available_width();
                 let (bar_rect, _) =
                     ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
                 ui.painter()
                     .rect_filled(bar_rect, CornerRadius::same(2), p.field);
-                let frac = (snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0);
                 if frac > 0.0 {
                     let mut fill_rect = bar_rect;
                     fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
@@ -1487,7 +1847,7 @@ impl KlickApp {
             ui.painter().rect_filled(div_rect, 0, p.border);
             ui.add_space(7.0);
 
-            // Preset selector row
+            // Preset selector + Import/Export JSON button
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(50.0, CONTROL_H),
@@ -1501,7 +1861,8 @@ impl KlickApp {
                     },
                 );
                 let mut choice = ProfileChoice::from_str(&self.config.profile);
-                let seg_w = ui.available_width();
+                let editable = !active && !arming;
+                let seg_w = (ui.available_width() - 34.0).max(160.0);
                 if segmented_control(
                     ui,
                     p,
@@ -1513,14 +1874,33 @@ impl KlickApp {
                         (ProfileChoice::Humanized, "Humanized"),
                         (ProfileChoice::Custom, "Custom"),
                     ],
-                    !active && !arming,
+                    editable,
                     seg_w,
                 ) {
                     self.config.apply_preset(choice.as_str());
+                    self.engine.clear_idle_targets();
                     self.sync_buffers_from_config();
                     if !self.preview_mode {
                         let _ = self.config.save();
                     }
+                }
+                if compact_icon_button(
+                    ui,
+                    p,
+                    HeaderIconKind::ProfileIO,
+                    Vec2::new(28.0, CONTROL_H),
+                    editable,
+                    "Import or export profile JSON",
+                )
+                .clicked()
+                    && editable
+                {
+                    self.commit_all_fields();
+                    self.modal = Some(ModalDialog::ProfileIO {
+                        json_buf: self.config.export_profile_json().unwrap_or_default(),
+                        copied_until: None,
+                        error: None,
+                    });
                 }
             });
         });
@@ -1543,7 +1923,7 @@ impl KlickApp {
                     "Interval"
                 };
                 row_label(ui, p, row_lbl, editable);
-                let (resp, committed) = number_field(
+                let (resp, committed, step) = number_field(
                     ui,
                     p,
                     "speed_val",
@@ -1556,7 +1936,16 @@ impl KlickApp {
                 if resp.has_focus() {
                     self.any_field_focused = true;
                 }
-                if committed {
+                if step != 0 {
+                    Self::step_float_buf(
+                        &mut self.speed_buf,
+                        self.config.settings.speed_value,
+                        step,
+                        0.0001,
+                        3_600_000.0,
+                    );
+                    self.commit_speed();
+                } else if committed {
                     self.commit_speed();
                 }
 
@@ -1583,11 +1972,11 @@ impl KlickApp {
                     );
                     let new_unit_str = unit.as_str();
                     let new_val = (crate::core::validation::from_interval_ms(old_ms, new_unit_str)
-                        * 1000.0)
+                        * 10_000.0)
                         .round()
-                        / 1000.0;
+                        / 10_000.0;
                     self.config.settings.speed_unit = new_unit_str.to_string();
-                    self.config.settings.speed_value = new_val.max(0.001);
+                    self.config.settings.speed_value = new_val.max(0.0001);
                     self.speed_buf = fmt_number(self.config.settings.speed_value);
                     self.mark_custom();
                 }
@@ -1596,7 +1985,11 @@ impl KlickApp {
             // Live rate hint
             let preview_val = sanitize_speed(&self.speed_buf, &self.config.settings.speed_unit)
                 .unwrap_or(self.config.settings.speed_value);
-            let hint = effective_rate_hint(preview_val, &self.config.settings.speed_unit);
+            let hint = effective_rate_hint_ex(
+                preview_val,
+                &self.config.settings.speed_unit,
+                self.config.settings.click_type == "double",
+            );
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(row_label_w_pad());
@@ -1612,13 +2005,12 @@ impl KlickApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 row_label(ui, p, "Repeat", editable);
-                let mut mode = if self.config.settings.repeat_mode == "fixed" {
-                    RepeatMode::Fixed
-                } else {
-                    RepeatMode::Infinite
+                let mut mode = match self.config.settings.repeat_mode.as_str() {
+                    "fixed" => RepeatMode::Fixed,
+                    "timer" => RepeatMode::Timer,
+                    _ => RepeatMode::Infinite,
                 };
-                let reserve = if mode == RepeatMode::Fixed { 116.0 } else { 0.0 };
-                let seg_w = (ui.available_width() - reserve).max(120.0);
+                let seg_w = ui.available_width();
                 if segmented_control(
                     ui,
                     p,
@@ -1627,6 +2019,7 @@ impl KlickApp {
                     &[
                         (RepeatMode::Infinite, "Infinite"),
                         (RepeatMode::Fixed, "Fixed"),
+                        (RepeatMode::Timer, "Timer"),
                     ],
                     editable,
                     seg_w,
@@ -1634,35 +2027,110 @@ impl KlickApp {
                     self.config.settings.repeat_mode = match mode {
                         RepeatMode::Infinite => "infinite",
                         RepeatMode::Fixed => "fixed",
+                        RepeatMode::Timer => "timer",
                     }
                     .to_string();
+                    self.engine.clear_idle_targets();
                     self.mark_custom();
                 }
-
-                if mode == RepeatMode::Fixed {
-                    let (resp, committed) = number_field(
-                        ui,
-                        p,
-                        "repeat_cnt",
-                        &mut self.repeat_buf,
-                        68.0,
-                        allow_uint,
-                        editable,
-                        self.repeat_err,
-                    );
-                    if resp.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if committed {
-                        self.commit_repeat();
-                    }
-                    ui.label(
-                        RichText::new("clicks")
-                            .font(FontId::proportional(11.5))
-                            .color(p.text_muted),
-                    );
-                }
             });
+
+            match self.config.settings.repeat_mode.as_str() {
+                "fixed" => {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        row_label(ui, p, "Count", editable);
+                        let (resp, committed, step) = number_field(
+                            ui,
+                            p,
+                            "repeat_cnt",
+                            &mut self.repeat_buf,
+                            84.0,
+                            allow_uint,
+                            editable,
+                            self.repeat_err,
+                        );
+                        if resp.has_focus() {
+                            self.any_field_focused = true;
+                        }
+                        if step != 0 {
+                            Self::step_int_buf(
+                                &mut self.repeat_buf,
+                                self.config.settings.repeat_count as i32,
+                                step,
+                                1,
+                                10_000_000,
+                            );
+                            self.commit_repeat();
+                        } else if committed {
+                            self.commit_repeat();
+                        }
+                        let unit_lbl = if self.config.settings.click_type == "double" {
+                            "2x clicks"
+                        } else {
+                            "clicks"
+                        };
+                        ui.label(
+                            RichText::new(unit_lbl)
+                                .font(FontId::proportional(11.5))
+                                .color(p.text_muted),
+                        );
+                    });
+                }
+                "timer" => {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        row_label(ui, p, "Duration", editable);
+                        let (resp, committed, step) = number_field(
+                            ui,
+                            p,
+                            "duration_val",
+                            &mut self.duration_buf,
+                            74.0,
+                            allow_float,
+                            editable,
+                            self.duration_err,
+                        );
+                        if resp.has_focus() {
+                            self.any_field_focused = true;
+                        }
+                        if step != 0 {
+                            Self::step_float_buf(
+                                &mut self.duration_buf,
+                                self.config.settings.duration_value,
+                                step,
+                                0.1,
+                                86_400.0,
+                            );
+                            self.commit_duration();
+                        } else if committed {
+                            self.commit_duration();
+                        }
+
+                        let mut d_unit = DurationUnit::from_cfg(&self.config.settings.duration_unit);
+                        let seg_w = ui.available_width();
+                        if segmented_control(
+                            ui,
+                            p,
+                            "duration_unit_seg",
+                            &mut d_unit,
+                            &[
+                                (DurationUnit::Sec, "sec"),
+                                (DurationUnit::Min, "min"),
+                                (DurationUnit::Hr, "hr"),
+                            ],
+                            editable,
+                            seg_w,
+                        ) {
+                            self.config.settings.duration_unit = d_unit.as_str().to_string();
+                            self.mark_custom();
+                        }
+                    });
+                }
+                _ => {}
+            }
         });
     }
 
@@ -1751,72 +2219,262 @@ impl KlickApp {
                 }
             });
 
-            // Adaptive Coords row (shown only when Fixed XY is active)
+            // Adaptive Coords / Multi-Point Sequence (shown only when Fixed XY is active)
             if self.config.settings.position_mode == "fixed" {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    row_label(ui, p, "Coords", editable);
-                    ui.label(
-                        RichText::new("X")
-                            .font(FontId::monospace(11.0))
-                            .color(p.text_muted),
-                    );
-                    let (rx, cx) = number_field(
-                        ui,
-                        p,
-                        "fixed_x",
-                        &mut self.x_buf,
-                        68.0,
-                        allow_int,
-                        editable,
-                        self.coords_err,
-                    );
-                    if rx.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if cx {
-                        self.commit_coords();
-                    }
+                if self.config.settings.points.len() < 2 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        row_label(ui, p, "Coords", editable);
+                        ui.label(
+                            RichText::new("X")
+                                .font(FontId::monospace(11.0))
+                                .color(p.text_muted),
+                        );
+                        let (rx, cx, sx) = number_field(
+                            ui,
+                            p,
+                            "fixed_x",
+                            &mut self.x_buf,
+                            62.0,
+                            allow_int,
+                            editable,
+                            self.coords_err,
+                        );
+                        if rx.has_focus() {
+                            self.any_field_focused = true;
+                        }
+                        if sx != 0 {
+                            Self::step_int_buf(
+                                &mut self.x_buf,
+                                self.config.settings.fixed_x,
+                                sx,
+                                -32768,
+                                32767,
+                            );
+                            self.commit_coords();
+                        } else if cx {
+                            self.commit_coords();
+                        }
 
-                    ui.label(
-                        RichText::new("Y")
-                            .font(FontId::monospace(11.0))
-                            .color(p.text_muted),
-                    );
-                    let (ry, cy) = number_field(
-                        ui,
-                        p,
-                        "fixed_y",
-                        &mut self.y_buf,
-                        68.0,
-                        allow_int,
-                        editable,
-                        self.coords_err,
-                    );
-                    if ry.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if cy {
-                        self.commit_coords();
-                    }
+                        ui.label(
+                            RichText::new("Y")
+                                .font(FontId::monospace(11.0))
+                                .color(p.text_muted),
+                        );
+                        let (ry, cy, sy) = number_field(
+                            ui,
+                            p,
+                            "fixed_y",
+                            &mut self.y_buf,
+                            62.0,
+                            allow_int,
+                            editable,
+                            self.coords_err,
+                        );
+                        if ry.has_focus() {
+                            self.any_field_focused = true;
+                        }
+                        if sy != 0 {
+                            Self::step_int_buf(
+                                &mut self.y_buf,
+                                self.config.settings.fixed_y,
+                                sy,
+                                -32768,
+                                32767,
+                            );
+                            self.commit_coords();
+                        } else if cy {
+                            self.commit_coords();
+                        }
 
-                    let pick_w = ui.available_width().max(64.0);
-                    let pick_resp = if editable {
-                        accent_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false, 12.0, 7)
-                    } else {
-                        ghost_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false)
-                    };
-                    if pick_resp
-                        .on_hover_text(
-                            "Pick target screen coordinates (Esc or right-click to cancel)",
-                        )
-                        .clicked()
-                        && editable
-                    {
-                        self.picker.open();
+                        let pick_w = (ui.available_width() - 34.0).max(58.0);
+                        let pick_resp = if editable {
+                            accent_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false, 12.0, 7)
+                        } else {
+                            ghost_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false)
+                        };
+                        if pick_resp
+                            .on_hover_text(
+                                "Pick target screen coordinates (Esc or right-click to cancel)",
+                            )
+                            .clicked()
+                            && editable
+                        {
+                            self.picker_target = PickerTarget::SingleFixed;
+                            self.picker.open(None);
+                        }
+
+                        if ghost_button(ui, p, "+", Vec2::new(28.0, CONTROL_H), editable)
+                            .on_hover_text("Add another target to build a multi-point sequence")
+                            .clicked()
+                            && editable
+                        {
+                            self.commit_coords();
+                            self.config.settings.points =
+                                vec![(self.config.settings.fixed_x, self.config.settings.fixed_y)];
+                            self.picker_target = PickerTarget::AppendSequence;
+                            self.picker.open(Some("Add Point #2".to_string()));
+                        }
+                    });
+                } else {
+                    let pts_len = self.config.settings.points.len();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        row_label(ui, p, "Sequence", editable);
+                        ui.label(
+                            RichText::new(format!("{pts_len} targets (in order)"))
+                                .font(FontId::proportional(11.5))
+                                .color(p.text_muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if ghost_button(ui, p, "Clear", Vec2::new(52.0, CONTROL_H), editable)
+                                .on_hover_text("Revert to a single Fixed XY coordinate")
+                                .clicked()
+                                && editable
+                            {
+                                if let Some(&(fx, fy)) = self.config.settings.points.first() {
+                                    self.config.settings.fixed_x = fx;
+                                    self.config.settings.fixed_y = fy;
+                                }
+                                self.config.settings.points.clear();
+                                self.sync_buffers_from_config();
+                                self.mark_custom();
+                            }
+
+                            let can_add = editable && pts_len < MAX_SEQUENCE_POINTS;
+                            let add_resp = if can_add {
+                                accent_button(
+                                    ui,
+                                    p,
+                                    "+ Pick",
+                                    Vec2::new(62.0, CONTROL_H),
+                                    false,
+                                    11.5,
+                                    7,
+                                )
+                            } else {
+                                ghost_button(ui, p, "+ Pick", Vec2::new(62.0, CONTROL_H), false)
+                            };
+                            if add_resp
+                                .on_hover_text("Pick another target point in sequence")
+                                .clicked()
+                                && can_add
+                            {
+                                self.picker_target = PickerTarget::AppendSequence;
+                                self.picker
+                                    .open(Some(format!("Add Point #{}", pts_len + 1)));
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    let snap = self.engine.snapshot();
+                    let mut remove_idx: Option<usize> = None;
+                    let mut replace_idx: Option<usize> = None;
+                    let pts = self.config.settings.points.clone();
+
+                    Frame::new()
+                        .fill(p.field)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let mut render_chips = |ui: &mut Ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                                    for (idx, &(px, py)) in pts.iter().enumerate() {
+                                        let is_cur = snap.active && snap.current_point_idx == idx;
+                                        let chip_fill = if is_cur { p.accent_soft } else { p.surface };
+                                        let chip_stroke = if is_cur { p.accent } else { p.border_strong };
+                                        Frame::new()
+                                            .fill(chip_fill)
+                                            .stroke(Stroke::new(1.0_f32, chip_stroke))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(7, 3))
+                                            .show(ui, |ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
+                                                let lbl_resp = ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!(
+                                                            "#{}  {}, {}",
+                                                            idx + 1,
+                                                            px,
+                                                            py
+                                                        ))
+                                                        .font(FontId::monospace(11.0))
+                                                        .color(if is_cur { p.accent } else { p.text }),
+                                                    )
+                                                    .sense(if editable {
+                                                        egui::Sense::click()
+                                                    } else {
+                                                        egui::Sense::hover()
+                                                    }),
+                                                );
+                                                if editable && lbl_resp.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if lbl_resp
+                                                    .on_hover_text("Click to re-pick this point")
+                                                    .clicked()
+                                                    && editable
+                                                {
+                                                    replace_idx = Some(idx);
+                                                }
+
+                                                if editable {
+                                                    let rm_resp = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new("×")
+                                                                .font(FontId::monospace(11.5))
+                                                                .color(p.text_faint),
+                                                        )
+                                                        .sense(egui::Sense::click()),
+                                                    );
+                                                    if rm_resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if rm_resp.on_hover_text("Remove point").clicked()
+                                                    {
+                                                        remove_idx = Some(idx);
+                                                    }
+                                                }
+                                            });
+                                    }
+                                });
+                            };
+
+                            if pts.len() > 6 {
+                                ScrollArea::vertical().max_height(88.0).show(ui, render_chips);
+                            } else {
+                                render_chips(ui);
+                            }
+                        });
+
+                    if let Some(idx) = remove_idx {
+                        if idx < self.config.settings.points.len() {
+                            self.config.settings.points.remove(idx);
+                            if self.config.settings.points.len() == 1 {
+                                let (fx, fy) = self.config.settings.points[0];
+                                self.config.settings.fixed_x = fx;
+                                self.config.settings.fixed_y = fy;
+                                self.config.settings.points.clear();
+                                self.sync_buffers_from_config();
+                            }
+                            self.mark_custom();
+                        }
+                    } else if let Some(idx) = replace_idx {
+                        self.picker_target = PickerTarget::ReplaceSequence(idx);
+                        self.picker
+                            .open(Some(format!("Move Point #{}", idx + 1)));
                     }
-                });
+                }
             }
         });
     }
@@ -1846,6 +2504,9 @@ impl KlickApp {
                         } else {
                             p.text_faint
                         }),
+                    )
+                    .on_hover_text(
+                        "Gaussian timing jitter, configurable Hold Duty (0 disables hold), and zero-drift spread",
                     );
                 });
             });
@@ -1860,7 +2521,7 @@ impl KlickApp {
                             .font(FontId::monospace(11.0))
                             .color(p.text_muted),
                     );
-                    let (rj, cj) = number_field(
+                    let (rj, cj, sj) = number_field(
                         ui,
                         p,
                         "jitter_pct",
@@ -1873,7 +2534,16 @@ impl KlickApp {
                     if rj.has_focus() {
                         self.any_field_focused = true;
                     }
-                    if cj {
+                    if sj != 0 {
+                        Self::step_float_buf(
+                            &mut self.jitter_buf,
+                            self.config.settings.jitter_pct,
+                            sj,
+                            0.0,
+                            80.0,
+                        );
+                        self.commit_humanizer();
+                    } else if cj {
                         self.commit_humanizer();
                     }
                     ui.label(
@@ -1887,7 +2557,7 @@ impl KlickApp {
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (rp, cp) = number_field(
+                    let (rp, cp, sp) = number_field(
                         ui,
                         p,
                         "pos_jitter",
@@ -1900,7 +2570,16 @@ impl KlickApp {
                     if rp.has_focus() {
                         self.any_field_focused = true;
                     }
-                    if cp {
+                    if sp != 0 {
+                        Self::step_int_buf(
+                            &mut self.pos_jitter_buf,
+                            self.config.settings.pos_jitter_px,
+                            sp,
+                            0,
+                            50,
+                        );
+                        self.commit_humanizer();
+                    } else if cp {
                         self.commit_humanizer();
                     }
                     ui.label(
@@ -1914,7 +2593,7 @@ impl KlickApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     row_label(ui, p, "Hold Duty", editable);
-                    let (r1, c1) = number_field(
+                    let (r1, c1, s1) = number_field(
                         ui,
                         p,
                         "hold_min",
@@ -1927,7 +2606,16 @@ impl KlickApp {
                     if r1.has_focus() {
                         self.any_field_focused = true;
                     }
-                    if c1 {
+                    if s1 != 0 {
+                        Self::step_float_buf(
+                            &mut self.hold_min_buf,
+                            self.config.settings.hold_min_ms,
+                            s1,
+                            0.0,
+                            500.0,
+                        );
+                        self.commit_humanizer();
+                    } else if c1 {
                         self.commit_humanizer();
                     }
                     ui.label(
@@ -1935,7 +2623,7 @@ impl KlickApp {
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (r2, c2) = number_field(
+                    let (r2, c2, s2) = number_field(
                         ui,
                         p,
                         "hold_max",
@@ -1948,11 +2636,20 @@ impl KlickApp {
                     if r2.has_focus() {
                         self.any_field_focused = true;
                     }
-                    if c2 {
+                    if s2 != 0 {
+                        Self::step_float_buf(
+                            &mut self.hold_max_buf,
+                            self.config.settings.hold_max_ms,
+                            s2,
+                            0.0,
+                            500.0,
+                        );
+                        self.commit_humanizer();
+                    } else if c2 {
                         self.commit_humanizer();
                     }
                     ui.label(
-                        RichText::new("ms (Gaussian timing)")
+                        RichText::new("ms (0 = off)")
                             .font(FontId::proportional(11.0))
                             .color(p.text_faint),
                     );
@@ -2104,6 +2801,7 @@ impl KlickApp {
         let mut pending_setup_run: Option<(bool, bool, bool)> = None;
         let mut pending_update_start = false;
         let mut pending_skip_ver: Option<String> = None;
+        let mut pending_profile_import: Option<String> = None;
 
         let mut backdrop_clicked = false;
         egui::Area::new(egui::Id::new("modal_backdrop"))
@@ -2126,6 +2824,7 @@ impl KlickApp {
         let dialog_title = match &modal_kind {
             ModalDialog::UpdatePrompt { .. } => "Klick Update",
             ModalDialog::SetupPrompt { .. } => "Klick Setup",
+            ModalDialog::ProfileIO { .. } => "Klick Profile",
         };
 
         egui::Window::new(dialog_title)
@@ -2187,7 +2886,7 @@ impl KlickApp {
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ScrollArea::vertical().max_height(125.0).show(ui, |ui| {
+                            ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
                                 ui.label(
                                     RichText::new(updater::format_release_notes(&release.notes))
                                         .font(FontId::proportional(11.5))
@@ -2332,12 +3031,141 @@ impl KlickApp {
                         });
                     }
                 }
+                ModalDialog::ProfileIO {
+                    mut json_buf,
+                    mut copied_until,
+                    mut error,
+                } => {
+                    ui.label(
+                        RichText::new("Profile Import / Export")
+                            .font(FontId::proportional(15.5))
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Active ({}): {}",
+                            self.config.profile,
+                            self.config.settings.summary()
+                        ))
+                        .font(FontId::proportional(11.5))
+                        .color(p.text_muted),
+                    );
+
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(p.field)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
+                                let ed = ui.add(
+                                    egui::TextEdit::multiline(&mut json_buf)
+                                        .font(FontId::monospace(11.0))
+                                        .text_color(p.text)
+                                        .frame(false)
+                                        .desired_width(ui.available_width())
+                                        .desired_rows(9),
+                                );
+                                if ed.has_focus() {
+                                    self.any_field_focused = true;
+                                }
+                                if ed.changed() {
+                                    error = None;
+                                }
+                            });
+                        });
+
+                    if let Some(err) = &error {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(err)
+                                .font(FontId::proportional(11.5))
+                                .color(p.danger),
+                        );
+                    }
+
+                    ui.add_space(12.0);
+                    let mut keep = true;
+                    ui.horizontal(|ui| {
+                        let copied_active = copied_until.is_some_and(|t| Instant::now() < t);
+                        let copy_lbl = if copied_active { "Copied!" } else { "Copy JSON" };
+                        if ghost_button(ui, p, copy_lbl, Vec2::new(94.0, 32.0), true).clicked() {
+                            ctx.copy_text(json_buf.clone());
+                            copied_until = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if accent_button(
+                                ui,
+                                p,
+                                "Import Profile",
+                                Vec2::new(118.0, 32.0),
+                                false,
+                                12.0,
+                                7,
+                            )
+                            .clicked()
+                            {
+                                pending_profile_import = Some(json_buf.clone());
+                            }
+                            if ghost_button(ui, p, "Cancel", Vec2::new(76.0, 32.0), true).clicked()
+                            {
+                                keep = false;
+                            }
+                        });
+                    });
+
+                    if keep {
+                        next_modal = Some(ModalDialog::ProfileIO {
+                            json_buf,
+                            copied_until,
+                            error,
+                        });
+                    }
+                }
             });
 
         if (backdrop_clicked || esc_pressed) && !self.preview_mode {
             next_modal = None;
         }
         self.modal = next_modal;
+        if let Some(raw) = pending_profile_import {
+            match self.config.import_profile_json(&raw) {
+                Ok(()) => {
+                    self.engine.clear_idle_targets();
+                    self.sync_buffers_from_config();
+                    if !self.preview_mode {
+                        let _ = self.config.save();
+                    }
+                    self.modal = None;
+                    self.banner = Some(BannerState {
+                        title: "Profile imported".to_string(),
+                        detail: self.config.settings.summary(),
+                        tone: BannerTone::Accent,
+                        progress: None,
+                        actions: vec![("Dismiss", BannerAction::Dismiss, false)],
+                        auto_hide_at: Some(Instant::now() + Duration::from_secs(3)),
+                    });
+                }
+                Err(err) => {
+                    if let Some(ModalDialog::ProfileIO {
+                        json_buf,
+                        copied_until,
+                        ..
+                    }) = self.modal.take()
+                    {
+                        self.modal = Some(ModalDialog::ProfileIO {
+                            json_buf,
+                            copied_until,
+                            error: Some(err),
+                        });
+                    }
+                }
+            }
+        }
         if let Some(ver) = pending_skip_ver {
             self.config.skipped_version = ver;
             if !self.preview_mode {
@@ -2360,14 +3188,37 @@ impl eframe::App for KlickApp {
         // Coordinate picker fullscreen viewport
         match self.picker.show(ctx, &self.backend) {
             PickerOutcome::Picked(x, y) => {
+                let xc = x.clamp(-32768, 32767);
+                let yc = y.clamp(-32768, 32767);
                 self.config.settings.position_mode = "fixed".to_string();
-                self.config.settings.fixed_x = x.clamp(-32768, 32767);
-                self.config.settings.fixed_y = y.clamp(-32768, 32767);
-                self.x_buf = self.config.settings.fixed_x.to_string();
-                self.y_buf = self.config.settings.fixed_y.to_string();
+                match self.picker_target {
+                    PickerTarget::SingleFixed => {
+                        self.config.settings.fixed_x = xc;
+                        self.config.settings.fixed_y = yc;
+                        self.x_buf = xc.to_string();
+                        self.y_buf = yc.to_string();
+                    }
+                    PickerTarget::AppendSequence => {
+                        if self.config.settings.points.len() < MAX_SEQUENCE_POINTS {
+                            self.config.settings.points.push((xc, yc));
+                        }
+                    }
+                    PickerTarget::ReplaceSequence(idx) => {
+                        if let Some(slot) = self.config.settings.points.get_mut(idx) {
+                            *slot = (xc, yc);
+                        }
+                    }
+                }
+                self.picker_target = PickerTarget::SingleFixed;
                 self.mark_custom();
             }
-            PickerOutcome::Cancelled | PickerOutcome::Pending => {}
+            PickerOutcome::Cancelled => {
+                if self.config.settings.points.len() == 1 {
+                    self.config.settings.points.clear();
+                }
+                self.picker_target = PickerTarget::SingleFixed;
+            }
+            PickerOutcome::Pending => {}
         }
 
         // Sync palette with Light/Dark/System theme
@@ -2386,73 +3237,111 @@ impl eframe::App for KlickApp {
             }));
         }
 
+        let snap = self.engine.snapshot();
+        self.sync_window_title(ctx, &snap);
+
         self.any_field_focused = false;
         let mut measured_h = 0.0_f32;
 
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(Margin::symmetric(14, 11)),
-            )
-            .show(ctx, |ui| {
-                let scroll_res = ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let inner = ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            self.render_header(ui, p, ctx);
-                            ui.add_space(9.0);
-                            self.render_banner(ui, p, ctx);
-                            self.render_telemetry_card(ui, p);
-                            ui.add_space(9.0);
-                            self.render_speed_card(ui, p);
-                            ui.add_space(9.0);
-                            self.render_target_card(ui, p);
-                            ui.add_space(9.0);
-                            self.render_humanizer_card(ui, p);
-                            ui.add_space(10.0);
-                            self.render_footer(ui, p);
-                        });
-                        inner.response.rect.height()
+        if self.mini_hud {
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(p.bg)
+                        .inner_margin(Margin::symmetric(10, 10)),
+                )
+                .show(ctx, |ui| {
+                    let inner = ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        self.render_mini_hud(ui, p, ctx);
                     });
-                measured_h = (scroll_res.inner + 22.0).ceil();
-            });
+                    measured_h = (inner.response.rect.height() + 20.0).ceil();
+                });
+        } else {
+            egui::CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(p.bg)
+                        .inner_margin(Margin::symmetric(14, 11)),
+                )
+                .show(ctx, |ui| {
+                    let scroll_res = ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let inner = ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                self.render_header(ui, p, ctx);
+                                ui.add_space(9.0);
+                                self.render_banner(ui, p, ctx);
+                                self.render_telemetry_card(ui, p);
+                                ui.add_space(9.0);
+                                self.render_speed_card(ui, p);
+                                ui.add_space(9.0);
+                                self.render_target_card(ui, p);
+                                ui.add_space(9.0);
+                                self.render_humanizer_card(ui, p);
+                                ui.add_space(10.0);
+                                self.render_footer(ui, p);
+                            });
+                            inner.response.rect.height()
+                        });
+                    measured_h = (scroll_res.inner + 22.0).ceil();
+                });
+
+            // Modal dialog overlay if any
+            self.render_modal(ctx, p);
+        }
 
         // Sync hotkey suspension when typing inside numeric inputs or picking coords
         let conflict = self.any_field_focused && conflicts_with_numeric_entry(&self.config.hotkey);
         self.hotkeys
             .set_suspended(conflict || self.recording_hotkey || self.picker.is_active());
 
-        // Modal dialog overlay if any
-        self.render_modal(ctx, p);
-
         // Adapt window height only when sections collapse/expand, preserving manual/AltSnap resizes.
-        let layout_sig = (
-            self.banner.is_some(),
-            self.config.settings.position_mode == "fixed",
-            self.config.settings.humanize,
-            self.modal.is_some(),
-            self.engine.snapshot().target > 0,
-            self.hold_duty_cap_ms().is_some(),
-        );
+        let layout_sig = LayoutSig {
+            mini_hud: self.mini_hud,
+            banner: self.banner.is_some(),
+            repeat_extra: self.config.settings.repeat_mode != "infinite",
+            fixed_xy: self.config.settings.position_mode == "fixed",
+            point_count: self.config.settings.points.len(),
+            humanize: self.config.settings.humanize,
+            modal: self.modal.is_some(),
+            progress_bar: snap.target > 0 || snap.target_duration_secs > 0.0,
+            hold_capped: self.hold_duty_cap_ms().is_some(),
+        };
         if self.last_layout_sig != Some(layout_sig) {
             self.last_layout_sig = Some(layout_sig);
             self.auto_resize_frames = 3;
         }
         if self.auto_resize_frames > 0 {
             self.auto_resize_frames -= 1;
-            let min_h = if self.modal.is_some() { 380.0 } else { 490.0 };
-            let target_h = measured_h.clamp(min_h, 880.0);
-            if (target_h - self.last_target_h).abs() >= 1.5 {
-                let cur_w = ctx
-                    .input(|i| i.viewport().inner_rect.map(|r| r.width()))
-                    .unwrap_or(WINDOW_WIDTH)
-                    .max(WINDOW_WIDTH);
-                self.last_target_h = target_h;
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(cur_w, target_h)));
+            if self.mini_hud {
+                let target_h = measured_h.clamp(48.0, 96.0);
+                if (target_h - self.last_target_h).abs() >= 1.5 {
+                    self.last_target_h = target_h;
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, target_h)));
+                }
+            } else {
+                let min_h = if self.modal.is_some() { 380.0 } else { 490.0 };
+                let target_h = measured_h.clamp(min_h, 880.0);
+                if (target_h - self.last_target_h).abs() >= 1.5 {
+                    let cur_w = ctx
+                        .input(|i| i.viewport().inner_rect.map(|r| r.width()))
+                        .unwrap_or(WINDOW_WIDTH)
+                        .max(WINDOW_WIDTH);
+                    self.last_target_h = target_h;
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(cur_w, target_h)));
+                }
             }
         }
+
+        let copy_pending = matches!(
+            &self.modal,
+            Some(ModalDialog::ProfileIO {
+                copied_until: Some(t),
+                ..
+            }) if Instant::now() < *t
+        );
 
         // Low idle CPU when settled; smooth updates when running or animating
         let busy = self.engine.is_active()
@@ -2462,11 +3351,18 @@ impl eframe::App for KlickApp {
             || self.update_busy
             || self.setup_busy
             || self.startup_check_at.is_some()
+            || copy_pending
             || self.banner.as_ref().and_then(|b| b.auto_hide_at).is_some()
-            || [self.speed_err, self.repeat_err, self.coords_err, self.human_err]
-                .into_iter()
-                .flatten()
-                .any(|t| Instant::now() < t);
+            || [
+                self.speed_err,
+                self.repeat_err,
+                self.duration_err,
+                self.coords_err,
+                self.human_err,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|t| Instant::now() < t);
 
         if busy || self.screenshot_out.is_some() {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -2517,6 +3413,13 @@ impl eframe::App for KlickApp {
 
 const fn row_label_w_pad() -> f32 {
     crate::ui::widgets::ROW_LABEL_W + 6.0
+}
+
+fn fmt_elapsed(secs_total: f64) -> String {
+    let total = secs_total.max(0.0);
+    let mins = (total as u64) / 60;
+    let secs = total - (mins * 60) as f64;
+    format!("{mins:02}:{secs:04.1}")
 }
 
 fn decode_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {

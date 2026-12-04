@@ -55,6 +55,17 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         177 => "media_previous",
         178 => "media_stop",
         179 => "media_play_pause",
+        186 => ";",
+        187 => "=",
+        188 => ",",
+        189 => "-",
+        190 => ".",
+        191 => "/",
+        192 => "`",
+        219 => "[",
+        220 => "\\",
+        221 => "]",
+        222 => "'",
         0x30..=0x39 => return Some(((vk as u8) as char).to_string()),
         0x41..=0x5A => return Some(((vk as u8 as char).to_ascii_lowercase()).to_string()),
         _ => return None,
@@ -314,10 +325,10 @@ mod platform {
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        CallNextHookEx, DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW,
+        SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
+        MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP,
+        WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     use crate::core::input_backend::INJECTED_MARKER;
@@ -426,6 +437,8 @@ mod platform {
                 .name("Klick-Hotkeys".to_string())
                 .spawn(move || unsafe {
                     let tid = GetCurrentThreadId();
+                    let mut init_msg: MSG = std::mem::zeroed();
+                    PeekMessageW(&mut init_msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
                     tid_out.store(tid, Ordering::Release);
 
                     let kb_hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), std::ptr::null_mut(), 0);
@@ -593,6 +606,21 @@ mod platform {
             0x77 => Some("end"),
             0x74 => Some("page_up"),
             0x79 => Some("page_down"),
+            0x52 => Some("vk96"),
+            0x53 => Some("vk97"),
+            0x54 => Some("vk98"),
+            0x55 => Some("vk99"),
+            0x56 => Some("vk100"),
+            0x57 => Some("vk101"),
+            0x58 => Some("vk102"),
+            0x59 => Some("vk103"),
+            0x5B => Some("vk104"),
+            0x5C => Some("vk105"),
+            0x43 => Some("vk106"),
+            0x45 => Some("vk107"),
+            0x4E => Some("vk109"),
+            0x41 => Some("vk110"),
+            0x4B => Some("vk111"),
             _ => None,
         };
         if let Some(s) = special {
@@ -794,6 +822,12 @@ mod platform {
             0xFF56 => "page_down",
             0xFF57 => "end",
             0xFF63 => "insert",
+            0xFFB0..=0xFFB9 => return Some(format!("vk{}", sym - 0xFFB0 + 96)),
+            0xFFAA => "vk106",
+            0xFFAB => "vk107",
+            0xFFAD => "vk109",
+            0xFFAE => "vk110",
+            0xFFAF => "vk111",
             0x0021..=0x007E => {
                 if let Some(c) = std::char::from_u32(sym) {
                     return Some(c.to_ascii_lowercase().to_string());
@@ -1035,8 +1069,11 @@ mod tests {
     fn vk_normalization_and_display() {
         assert_eq!(normalize_binding("VK117", "f6"), "f6");
         assert_eq!(normalize_binding("vk27", "f6"), "esc");
+        assert_eq!(normalize_binding("vk192", "f6"), "`");
+        assert_eq!(normalize_binding("vk189", "f6"), "-");
         assert_eq!(normalize_binding("", "f6"), "f6");
         assert_eq!(display_name("f6"), "F6");
+        assert_eq!(display_name("vk189"), "-");
         assert_eq!(display_name("mouse:x1"), "Mouse4");
         assert_eq!(display_name("mouse:x2"), "Mouse5");
         assert_eq!(display_name("vk96"), "Num 0");

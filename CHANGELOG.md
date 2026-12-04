@@ -2,6 +2,22 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.0] - 2026-12-04
+
+### Added
+- **Stop-After Timer Mode (`src/core/clicker.rs`, `src/core/config.rs`, `src/ui/app.rs`)**: Added a `Timer` repeat mode (`sec` / `min` / `hr`) alongside `Infinite` and `Fixed`, complete with `elapsed / target` readout, remaining-time tooltip, and emerald progress bar.
+- **Compact Mini-HUD Mode (`src/ui/app.rs`, `src/ui/icons.rs`)**: Added a header toggle button collapsing Klick into an always-on-top floating `348 px` bar with live CPS, progress indicator, `StatusPill`, `START` / `STOP` / `CANCEL`, and an expand toggle.
+- **Multi-Point Fixed XY Click Sequences (`src/core/clicker.rs`, `src/ui/app.rs`, `src/ui/picker.rs`)**: Added `+` / `+ Pick` in `Fixed XY` mode to build ordered sequences of up to 32 screen targets with active target highlighting, click-to-move re-picking, per-chip removal, and context prompts in the Coordinate Picker HUD.
+- **Profile JSON Import/Export & `--profile` CLI Flag (`src/core/config.rs`, `src/main.rs`, `src/ui/app.rs`)**: Added a Profile JSON modal next to `Preset` (`Copy JSON` / `Import Profile` with validation and one-line summary) plus `--profile <Preset|File.json>` and `--help` CLI options.
+- **Keyboard & Telemetry QOL (`src/ui/widgets.rs`, `src/ui/app.rs`)**: Added Up/Down arrow stepping (`Shift` for ×10) in focused numeric inputs, Peak & Avg CPS tooltips on the sparkline, live window/taskbar status titles (`Klick — Running (X CPS)` / `Arming...`), and smart disabled `Reset` state when idle & zeroed.
+
+### Fixed
+- **Multi-Monitor Corner Failsafe (`src/core/clicker.rs`, `src/core/input_backend.rs`)**: Scoped failsafe detection to `(0..=2, 0..=2)` and the virtual desktop origin `(vx..=vx+2, vy..=vy+2)` so negative secondary-monitor coordinates no longer false-trigger emergency stops.
+- **Stop Audio Cue on `Esc` Panic & `Hold` Release (`src/core/clicker.rs`, `src/ui/app.rs`)**: Returned `was_active` from `ClickEngine::stop()` and shared `sound_cue` atomically with the hotkey thread so panic stops and hold releases always play the stop chime cleanly.
+- **Inno Setup `DisplayVersion` Sync on Self-Update (`src/core/updater.rs`)**: Updated `apply_update.ps1` to sync `DisplayVersion` on both Inno Setup's `{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1` and portable `Uninstall\Klick` registry keys.
+- **4-Decimal `min` Speed Precision & `2x` Accuracy (`src/core/validation.rs`, `src/core/config.rs`, `src/ui/app.rs`)**: Preserved 4 fractional digits when converting intervals to `min` (fixing `10 ms` clamping to `60 ms`), reflected `2x` cadence throughput in the rate hint and Fixed label, allowed `0 ms` Humanizer Hold Duty to disable hold without disabling jitter/spread, and cleared stale `Run: X / Y` targets when switching presets or back to `Infinite`.
+- **OEM / Numpad Hotkey Names & Win32 Hook Queue Init (`src/core/hotkeys.rs`)**: Mapped Windows OEM punctuation keys (`` ` ``, `-`, `=`, `[`, `]`, etc.), added macOS and Linux X11 Numpad key mappings, and primed the Win32 hook message queue with `PeekMessageW` before exposing the thread ID.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

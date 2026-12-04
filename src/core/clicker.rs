@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -9,11 +9,26 @@ use rand::rngs::ThreadRng;
 use rand::Rng;
 use rand_distr::{Distribution, Normal, Triangular};
 
+use crate::core::config::MAX_SEQUENCE_POINTS;
 use crate::core::input_backend::{create_native_backend, InputBackend, MouseButton};
 use crate::core::timing::{HighResolutionTimer, StopSignal};
 use crate::core::validation::{MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 
 pub const CORNER_FAILSAFE_PX: i32 = 2;
+
+pub fn is_in_failsafe_corner(
+    x: i32,
+    y: i32,
+    margin: i32,
+    virtual_origin: Option<(i32, i32)>,
+) -> bool {
+    let in_primary = (0..=margin).contains(&x) && (0..=margin).contains(&y);
+    let in_virtual = virtual_origin.is_some_and(|(vx, vy)| {
+        (vx..=vx.saturating_add(margin)).contains(&x)
+            && (vy..=vy.saturating_add(margin)).contains(&y)
+    });
+    in_primary || in_virtual
+}
 
 #[derive(Debug, Clone)]
 pub struct ClickSettings {
@@ -21,7 +36,9 @@ pub struct ClickSettings {
     pub button: MouseButton,
     pub double_click: bool,
     pub repeat_count: u64, // 0 = infinite
+    pub max_duration_secs: f64, // 0.0 = unlimited
     pub fixed_position: Option<(i32, i32)>,
+    pub sequence_points: Vec<(i32, i32)>,
     pub humanize: bool,
     pub jitter_pct: f64,
     pub hold_min_ms: f64,
@@ -37,7 +54,9 @@ impl Default for ClickSettings {
             button: MouseButton::Left,
             double_click: false,
             repeat_count: 0,
+            max_duration_secs: 0.0,
             fixed_position: None,
+            sequence_points: Vec::new(),
             humanize: false,
             jitter_pct: 15.0,
             hold_min_ms: 18.0,
@@ -56,12 +75,25 @@ impl ClickSettings {
         if hold_lo > hold_hi {
             std::mem::swap(&mut hold_lo, &mut hold_hi);
         }
+        let max_duration_secs = if self.max_duration_secs.is_finite() && self.max_duration_secs > 0.0 {
+            self.max_duration_secs.clamp(0.1, 86_400.0)
+        } else {
+            0.0
+        };
+        let sequence_points = self
+            .sequence_points
+            .iter()
+            .take(MAX_SEQUENCE_POINTS)
+            .map(|&(x, y)| (x.clamp(-32768, 32767), y.clamp(-32768, 32767)))
+            .collect();
         Self {
             interval_ms: safe_f(self.interval_ms, 10.0).clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS),
             button: self.button,
             double_click: self.double_click,
             repeat_count: self.repeat_count.min(10_000_000),
+            max_duration_secs,
             fixed_position: self.fixed_position,
+            sequence_points,
             humanize: self.humanize,
             jitter_pct: safe_f(self.jitter_pct, 15.0).clamp(0.0, 80.0),
             hold_min_ms: hold_lo,
@@ -85,6 +117,8 @@ pub struct EngineSnapshot {
     pub total: u64,
     pub run_clicks: u64,
     pub target: u64,
+    pub target_duration_secs: f64,
+    pub current_point_idx: usize,
     pub cps: usize,
     pub elapsed_secs: f64,
 }
@@ -110,6 +144,8 @@ pub struct ClickEngine {
     click_count: AtomicU64,
     run_clicks: AtomicU64,
     target_count: AtomicU64,
+    target_duration_ms: AtomicU64,
+    current_point_idx: AtomicUsize,
     held_button: Mutex<Option<MouseButton>>,
     timing: Mutex<TimingState>,
 }
@@ -135,6 +171,8 @@ impl ClickEngine {
             click_count: AtomicU64::new(0),
             run_clicks: AtomicU64::new(0),
             target_count: AtomicU64::new(0),
+            target_duration_ms: AtomicU64::new(0),
+            current_point_idx: AtomicUsize::new(0),
             held_button: Mutex::new(None),
             timing: Mutex::new(TimingState {
                 timestamps: VecDeque::with_capacity(2048),
@@ -153,6 +191,9 @@ impl ClickEngine {
         let total = self.click_count.load(Ordering::Relaxed);
         let run_clicks = self.run_clicks.load(Ordering::Relaxed);
         let target = self.target_count.load(Ordering::Relaxed);
+        let target_duration_secs =
+            self.target_duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        let current_point_idx = self.current_point_idx.load(Ordering::Relaxed);
         let now = Instant::now();
         let cutoff = now.checked_sub(Duration::from_secs(1));
 
@@ -183,17 +224,25 @@ impl ClickEngine {
             total,
             run_clicks,
             target,
+            target_duration_secs,
+            current_point_idx,
             cps,
             elapsed_secs,
         }
     }
 
-    pub fn reset_stats(&self) {
-        self.click_count.store(0, Ordering::Relaxed);
+    pub fn clear_idle_targets(&self) {
         if !self.is_active() {
             self.run_clicks.store(0, Ordering::Relaxed);
             self.target_count.store(0, Ordering::Relaxed);
+            self.target_duration_ms.store(0, Ordering::Relaxed);
+            self.current_point_idx.store(0, Ordering::Relaxed);
         }
+    }
+
+    pub fn reset_stats(&self) {
+        self.click_count.store(0, Ordering::Relaxed);
+        self.clear_idle_targets();
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
         t.timestamps.clear();
         t.last_elapsed_secs = 0.0;
@@ -219,11 +268,14 @@ impl ClickEngine {
         let sanitized = settings.sanitized();
         let stop_signal = Arc::new(StopSignal::new());
         let clicks_per_action = if sanitized.double_click { 2u64 } else { 1u64 };
+        let target_ms = (sanitized.max_duration_secs * 1000.0).round() as u64;
         self.run_clicks.store(0, Ordering::Relaxed);
         self.target_count.store(
             sanitized.repeat_count.saturating_mul(clicks_per_action),
             Ordering::Relaxed,
         );
+        self.target_duration_ms.store(target_ms, Ordering::Relaxed);
+        self.current_point_idx.store(0, Ordering::Relaxed);
         {
             let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
             t.timestamps.clear();
@@ -244,7 +296,7 @@ impl ClickEngine {
         true
     }
 
-    pub fn stop(&self, wait: bool) {
+    pub fn stop(&self, wait: bool) -> bool {
         let (was_active, handle) = {
             let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
             let was_active = self.active.swap(false, Ordering::AcqRel);
@@ -273,6 +325,7 @@ impl ClickEngine {
             }
         }
         self.release_held();
+        was_active
     }
 
     fn press_button(&self, button: MouseButton) {
@@ -304,13 +357,25 @@ impl ClickEngine {
 
         let corner_margin =
             CORNER_FAILSAFE_PX + if s.humanize { s.position_jitter_px } else { 0 };
+        let virtual_origin = self.backend.virtual_origin();
         let check_corner = s.corner_failsafe
-            && match s.fixed_position {
-                None => true,
-                Some((fx, fy)) => fx > corner_margin || fy > corner_margin,
+            && if !s.sequence_points.is_empty() {
+                !s.sequence_points.iter().any(|&(fx, fy)| {
+                    is_in_failsafe_corner(fx, fy, corner_margin, virtual_origin)
+                })
+            } else {
+                match s.fixed_position {
+                    None => true,
+                    Some((fx, fy)) => {
+                        !is_in_failsafe_corner(fx, fy, corner_margin, virtual_origin)
+                    }
+                }
             };
 
         let mut remaining = s.repeat_count;
+        let mut seq_idx: usize = 0;
+        let end_deadline = (s.max_duration_secs > 0.0)
+            .then(|| Instant::now() + Duration::from_secs_f64(s.max_duration_secs));
         let mut jitter_anchor: Option<(i32, i32)> = None;
         let mut last_jitter_pos: Option<(i32, i32)> = None;
         let mut rel_offset: (i32, i32) = (0, 0);
@@ -318,12 +383,26 @@ impl ClickEngine {
         let mut reason = StopReason::Stopped;
 
         while !stop.is_set() {
-            if check_corner && self.in_corner() {
+            if end_deadline.is_some_and(|end| Instant::now() >= end) {
+                reason = StopReason::Completed;
+                break;
+            }
+            if check_corner && self.in_corner(virtual_origin) {
                 reason = StopReason::Failsafe;
                 break;
             }
 
-            if let Some((fx, fy)) = s.fixed_position {
+            if !s.sequence_points.is_empty() {
+                let (fx, fy) = s.sequence_points[seq_idx];
+                self.current_point_idx.store(seq_idx, Ordering::Relaxed);
+                seq_idx = (seq_idx + 1) % s.sequence_points.len();
+                let (x, y) = if s.humanize && s.position_jitter_px > 0 {
+                    jitter_point(&mut rng, fx, fy, s.position_jitter_px)
+                } else {
+                    (fx, fy)
+                };
+                self.backend.move_to(x, y);
+            } else if let Some((fx, fy)) = s.fixed_position {
                 let (x, y) = if s.humanize && s.position_jitter_px > 0 {
                     jitter_point(&mut rng, fx, fy, s.position_jitter_px)
                 } else {
@@ -409,7 +488,15 @@ impl ClickEngine {
             if next_deadline + Duration::from_secs_f64(period_s) < now {
                 next_deadline = now;
             }
-            if !stop.wait_until(next_deadline) {
+            let wait_target = match end_deadline {
+                Some(end) => next_deadline.min(end),
+                None => next_deadline,
+            };
+            if !stop.wait_until(wait_target) {
+                break;
+            }
+            if end_deadline.is_some_and(|end| Instant::now() >= end) {
+                reason = StopReason::Completed;
                 break;
             }
         }
@@ -444,10 +531,10 @@ impl ClickEngine {
         t.timestamps.push_back(now);
     }
 
-    fn in_corner(&self) -> bool {
+    fn in_corner(&self, virtual_origin: Option<(i32, i32)>) -> bool {
         self.backend
             .position()
-            .is_some_and(|(x, y)| x <= CORNER_FAILSAFE_PX && y <= CORNER_FAILSAFE_PX)
+            .is_some_and(|(x, y)| is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin))
     }
 }
 
@@ -699,5 +786,109 @@ mod tests {
         assert_eq!(snap.run_clicks, 10);
         assert_eq!(snap.target, 10);
         assert_eq!(snap.total, 10);
+    }
+
+    #[test]
+    fn timer_duration_stops_run_as_completed() {
+        let backend = Arc::new(DummyBackend::new((400, 400)));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend,
+            Some(Arc::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        ));
+        let settings = ClickSettings {
+            interval_ms: 15.0,
+            max_duration_secs: 0.12,
+            corner_failsafe: false,
+            ..Default::default()
+        };
+
+        assert!(engine.start(settings));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        thread::sleep(Duration::from_millis(10));
+        let snap = engine.snapshot();
+        assert!(!snap.active);
+        assert!(snap.total >= 1);
+        assert!((snap.target_duration_secs - 0.12).abs() < 1e-3);
+    }
+
+    #[test]
+    fn multi_point_sequence_cycles_in_order() {
+        let backend = Arc::new(DummyBackend::new((100, 100)));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend.clone(),
+            Some(Arc::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        ));
+        let settings = ClickSettings {
+            interval_ms: 2.0,
+            repeat_count: 5,
+            sequence_points: vec![(100, 100), (250, 150), (400, 300)],
+            corner_failsafe: false,
+            ..Default::default()
+        };
+
+        assert!(engine.start(settings));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+
+        let moves: Vec<(i32, i32)> = backend
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                DummyEvent::Move(x, y) => Some((x, y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moves,
+            vec![(100, 100), (250, 150), (400, 300), (100, 100), (250, 150)]
+        );
+    }
+
+    #[test]
+    fn negative_secondary_monitor_coords_do_not_trigger_failsafe() {
+        // Middle of a secondary monitor at (-1920, -1080) must NOT false-trigger failsafe.
+        let backend = Arc::new(DummyBackend::with_virtual_origin(
+            (-500, -100),
+            (-1920, -1080),
+        ));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend,
+            Some(Arc::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        ));
+        let settings = ClickSettings {
+            interval_ms: 2.0,
+            repeat_count: 3,
+            corner_failsafe: true,
+            ..Default::default()
+        };
+        assert!(engine.start(settings));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+
+        // Top-left of the virtual desktop (-1920, -1080) SHOULD trigger failsafe.
+        let v_corner = Arc::new(DummyBackend::with_virtual_origin(
+            (-1919, -1079),
+            (-1920, -1080),
+        ));
+        let (tx2, rx2) = mpsc::channel();
+        let engine2 = Arc::new(ClickEngine::with_backend(
+            v_corner,
+            Some(Arc::new(move |r| {
+                let _ = tx2.send(r);
+            })),
+        ));
+        assert!(engine2.start(ClickSettings {
+            interval_ms: 5.0,
+            corner_failsafe: true,
+            ..Default::default()
+        }));
+        assert_eq!(rx2.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Failsafe);
     }
 }

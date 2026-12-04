@@ -10,6 +10,9 @@ pub enum HeaderIconKind {
     PinOn,
     PinOff,
     Update,
+    MiniHud,
+    ExpandHud,
+    ProfileIO,
 }
 
 pub fn paint_header_icon(painter: &Painter, rect: Rect, kind: HeaderIconKind, color: Color32, badge: Option<Color32>) {
@@ -87,6 +90,35 @@ pub fn paint_header_icon(painter: &Painter, rect: Rect, kind: HeaderIconKind, co
             for w in tray.windows(2) {
                 painter.line_segment([w[0], w[1]], Stroke::new(1.45_f32, color));
             }
+        }
+        HeaderIconKind::MiniHud => {
+            let win = Rect::from_min_max(pt(1.8, 2.3), pt(12.2, 11.7));
+            painter.rect_stroke(win, 1.8, stroke, StrokeKind::Inside);
+            let bar = Rect::from_min_max(pt(3.5, 4.0), pt(10.5, 6.0));
+            painter.rect_filled(bar, 1.0, color);
+            // Upward collapse chevron
+            painter.line_segment([pt(5.0, 9.6), pt(7.0, 7.6)], Stroke::new(1.4_f32, color));
+            painter.line_segment([pt(7.0, 7.6), pt(9.0, 9.6)], Stroke::new(1.4_f32, color));
+        }
+        HeaderIconKind::ExpandHud => {
+            let win = Rect::from_min_max(pt(1.8, 2.3), pt(12.2, 11.7));
+            painter.rect_stroke(win, 1.8, stroke, StrokeKind::Inside);
+            let bar = Rect::from_min_max(pt(3.5, 4.0), pt(10.5, 5.8));
+            painter.rect_filled(bar, 1.0, color);
+            // Downward expand chevron
+            painter.line_segment([pt(5.0, 7.8), pt(7.0, 9.8)], Stroke::new(1.4_f32, color));
+            painter.line_segment([pt(7.0, 9.8), pt(9.0, 7.8)], Stroke::new(1.4_f32, color));
+        }
+        HeaderIconKind::ProfileIO => {
+            // Opposing bidirectional arrows (Import / Export)
+            let s = Stroke::new(1.45_f32, color);
+            painter.line_segment([pt(2.2, 4.6), pt(11.4, 4.6)], s);
+            painter.line_segment([pt(9.0, 2.4), pt(11.6, 4.6)], s);
+            painter.line_segment([pt(9.0, 6.8), pt(11.6, 4.6)], s);
+
+            painter.line_segment([pt(11.8, 9.4), pt(2.6, 9.4)], s);
+            painter.line_segment([pt(5.0, 7.2), pt(2.4, 9.4)], s);
+            painter.line_segment([pt(5.0, 11.6), pt(2.4, 9.4)], s);
         }
     }
 
