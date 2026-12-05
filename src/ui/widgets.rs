@@ -513,7 +513,7 @@ pub fn status_pill(ui: &mut Ui, p: &Palette, state: StatusPillState) {
         StatusPillState::Running => ("Running", 78.0),
     };
     let desired = Vec2::new(width, 26.0);
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
     if ui.is_rect_visible(rect) {
         let (fill, border_col, dot_col, text_col) = match state {
             StatusPillState::Ready => (p.field, p.border, p.text_faint, p.text_muted),
@@ -544,6 +544,12 @@ pub fn status_pill(ui: &mut Ui, p: &Palette, state: StatusPillState) {
             text_col,
         );
     }
+    let tip = match state {
+        StatusPillState::Ready => "Ready — press hotkey or Start",
+        StatusPillState::Arming => "Arming — move pointer to target or press Esc",
+        StatusPillState::Running => "Running — press Esc or move to (0, 0) to stop",
+    };
+    resp.on_hover_text(tip);
 }
 
 pub fn cps_sparkline(

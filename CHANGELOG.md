@@ -2,6 +2,19 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.2] - 2026-12-05
+
+### Fixed
+- **Windows AltSnap Compatibility & Resize Preservation (`src/main.rs`, `src/ui/app.rs`, `src/core/hotkeys.rs`)**:
+  - Lowered full-mode minimum window bounds to `380 × 300` and Mini-HUD minimum bounds to `280 × 44` so AltSnap can shrink, snap, and tile Klick on high-DPI displays without hitting `WM_GETMINMAXINFO` floor locks.
+  - Preserved manual/AltSnap window sizes, maximized, and fullscreen states instead of fighting external resizes across layout updates, while restoring full width/height when expanding out of Mini-HUD.
+  - Disabled unneeded OLE drag-and-drop registration (`with_drag_and_drop(false)` / `WS_EX_ACCEPTFILES`) and explicit standard frame hints (`with_decorations(true)`, `with_app_id(APP_NAME)`), and avoided redundant startup `WindowLevel` calls.
+  - Added a lock-free, zero-allocation `WH_KEYBOARD_LL` fast-path (`binding_fast_vk`) so Alt/modifier keys and non-bound keys pass straight to `CallNextHookEx` with zero mutex contention.
+- **Sub-Second Timer Accuracy & Arming Reset Guard (`src/core/config.rs`, `src/ui/app.rs`)**: Fixed `ProfileSettings::duration_secs()` clamping sub-second timers up to `1.0 s` instead of `0.1 s`, and disabled the telemetry `Reset` button during the `Follow Cursor` arming countdown.
+
+### Changed & Improved
+- **Responsive Compact UI & Polish (`src/ui/app.rs`, `src/ui/widgets.rs`)**: Hid the version badge below `415 px` width, adapted button/field widths in `Action & Target`, `Humanizer`, `Footer`, and centered modals so narrow AltSnap-tiled windows render cleanly without clipping, wrapped the footer panic-stop hint, and added informative hover tooltips to `StatusPill` and the Mini-HUD CPS/counter cluster.
+
 ## [1.2.1] - 2026-12-05
 
 ### Fixed

@@ -38,6 +38,10 @@ use crate::ui::widgets::{
 };
 
 const STARTUP_UPDATE_DELAY_MS: u64 = 600;
+const MIN_FULL_W: f32 = 380.0;
+const MIN_FULL_H: f32 = 300.0;
+const MIN_HUD_W: f32 = 280.0;
+const MIN_HUD_H: f32 = 44.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpeedUnit {
@@ -253,7 +257,10 @@ pub struct KlickApp {
     recording_hotkey: bool,
     any_field_focused: bool,
     mini_hud: bool,
-    saved_full_h: f32,
+    saved_full_size: Vec2,
+    saved_user_resized: bool,
+    user_resized: bool,
+    last_auto_size: Option<Vec2>,
     saved_aot_before_hud: Option<bool>,
     last_window_title: String,
     last_title_update: Instant,
@@ -330,20 +337,12 @@ impl KlickApp {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(320.0, 56.0)));
+                .send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(MIN_HUD_W, MIN_HUD_H)));
             cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 60.0)));
-        } else {
+                .send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 56.0)));
+        } else if config.always_on_top {
             cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::WindowLevel(if config.always_on_top {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                }));
-            cc.egui_ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
-                WINDOW_WIDTH,
-                440.0,
-            )));
+                .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
 
         let logo_texture = decode_logo_texture(&cc.egui_ctx);
@@ -399,7 +398,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Localized hotkey keycaps & laptop Fn+F6 fix\n- Lock-free timing & zero-wakeup idle CPU mode\n- Lower RAM footprint via font & icon trimming".to_string(),
+                    notes: "### Highlights\n- Improved Windows AltSnap resize, snap & elevation handling\n- Lock-free keyboard hook fast-path & sub-second Timer accuracy\n- Responsive compact layout down to 380 px wide".to_string(),
                     assets: vec![],
                 },
             }),
@@ -463,14 +462,21 @@ impl KlickApp {
             recording_hotkey: false,
             any_field_focused: false,
             mini_hud,
-            saved_full_h: 560.0,
+            saved_full_size: Vec2::new(WINDOW_WIDTH, 560.0),
+            saved_user_resized: false,
+            user_resized: false,
+            last_auto_size: if mini_hud {
+                Some(Vec2::new(348.0, 56.0))
+            } else {
+                None
+            },
             last_window_title: APP_NAME.to_string(),
             last_title_update: Instant::now(),
             last_os_dark: Some(pal.is_dark),
             last_theme_mode: String::new(),
-            last_target_h: if mini_hud { 60.0 } else { 0.0 },
+            last_target_h: if mini_hud { 56.0 } else { 0.0 },
             last_layout_sig: None,
-            auto_resize_frames: if mini_hud { 0 } else { 3 },
+            auto_resize_frames: if mini_hud { 2 } else { 3 },
             platform_warnings_checked: preview_mode,
             startup_check_at,
             update_busy: false,
@@ -733,16 +739,23 @@ impl KlickApp {
         }
         self.cancel_hotkey_recording();
         self.modal = None;
-        if self.last_target_h > 400.0 {
-            self.saved_full_h = self.last_target_h;
+        if let Some(sz) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size())) {
+            if sz.y > 240.0 {
+                self.saved_full_size = sz;
+            }
+        } else if self.last_target_h > 300.0 {
+            self.saved_full_size.y = self.last_target_h;
         }
+        self.saved_user_resized = self.user_resized;
+        self.user_resized = false;
         self.saved_aot_before_hud = Some(self.config.always_on_top);
         self.mini_hud = true;
         self.last_target_h = 0.0;
         self.auto_resize_frames = 3;
+        self.last_auto_size = Some(Vec2::new(348.0, 56.0));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(320.0, 56.0)));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 60.0)));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(MIN_HUD_W, MIN_HUD_H)));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 56.0)));
     }
 
     fn exit_mini_hud(&mut self, ctx: &egui::Context) {
@@ -760,16 +773,16 @@ impl KlickApp {
             egui::WindowLevel::Normal
         }));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
-            WINDOW_WIDTH,
-            440.0,
+            MIN_FULL_W,
+            MIN_FULL_H,
         )));
-        let restore_h = self.saved_full_h.clamp(490.0, 880.0);
-        self.last_target_h = 0.0;
-        self.auto_resize_frames = 3;
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
-            WINDOW_WIDTH,
-            restore_h,
-        )));
+        let restore_w = self.saved_full_size.x.max(MIN_FULL_W);
+        let restore_h = self.saved_full_size.y.clamp(MIN_FULL_H, 1600.0);
+        self.user_resized = self.saved_user_resized;
+        self.last_target_h = restore_h;
+        self.last_auto_size = Some(Vec2::new(restore_w, restore_h));
+        self.auto_resize_frames = if self.user_resized { 0 } else { 3 };
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(restore_w, restore_h)));
     }
 
     fn sync_window_title(&mut self, ctx: &egui::Context, snap: &EngineSnapshot) {
@@ -1400,12 +1413,14 @@ impl KlickApp {
                     .strong()
                     .color(p.text),
             );
-            ui.label(
-                RichText::new(format!("v{VERSION}"))
-                    .font(FontId::monospace(11.0))
-                    .color(p.text_faint),
-            )
-            .on_hover_text(format!("{APP_NAME} v{VERSION}"));
+            if ctx.screen_rect().width() >= 415.0 {
+                ui.label(
+                    RichText::new(format!("v{VERSION}"))
+                        .font(FontId::monospace(11.0))
+                        .color(p.text_faint),
+                )
+                .on_hover_text(format!("{APP_NAME} v{VERSION}"));
+            }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1641,11 +1656,11 @@ impl KlickApp {
             if let Some(tex) = &self.logo_texture {
                 ui.image((tex.id(), Vec2::splat(20.0)));
             }
-            ui.label(
-                RichText::new(fmt_with_commas(snap.cps as u64))
-                    .font(FontId::monospace(20.0))
-                    .strong()
-                    .color(if active { p.accent } else { p.text }),
+            let hk_name = hotkey_display_name(&self.config.hotkey);
+            let hud_tip = format!(
+                "Total: {} clicks · Elapsed: {} · Hotkey: {hk_name}",
+                fmt_with_commas(snap.total),
+                fmt_elapsed(snap.elapsed_secs),
             );
             let sub = if snap.target > 0 {
                 format!("{}/{}", fmt_with_commas(snap.run_clicks), fmt_with_commas(snap.target))
@@ -1655,11 +1670,22 @@ impl KlickApp {
             } else {
                 "CPS".to_string()
             };
-            ui.label(
-                RichText::new(sub)
-                    .font(FontId::monospace(11.0))
-                    .color(p.text_muted),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    RichText::new(fmt_with_commas(snap.cps as u64))
+                        .font(FontId::monospace(20.0))
+                        .strong()
+                        .color(if active { p.accent } else { p.text }),
+                );
+                ui.label(
+                    RichText::new(sub)
+                        .font(FontId::monospace(11.0))
+                        .color(p.text_muted),
+                );
+            })
+            .response
+            .on_hover_text(hud_tip);
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1811,6 +1837,7 @@ impl KlickApp {
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let can_reset = !active
+                        && !arming
                         && (snap.total > 0
                             || snap.run_clicks > 0
                             || snap.target > 0
@@ -2164,7 +2191,7 @@ impl KlickApp {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 row_label(ui, p, "Button", editable);
                 let mut btn = MouseButton::from_str_lossy(&self.config.settings.button);
-                let btn_w = (ui.available_width() - 88.0).max(150.0);
+                let btn_w = (ui.available_width() - 88.0).max(116.0);
                 if segmented_control(
                     ui,
                     p,
@@ -2244,6 +2271,7 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Coords", editable);
+                        let coord_w = if ui.available_width() < 340.0 { 52.0 } else { 62.0 };
                         ui.label(
                             RichText::new("X")
                                 .font(FontId::monospace(11.0))
@@ -2254,7 +2282,7 @@ impl KlickApp {
                             p,
                             "fixed_x",
                             &mut self.x_buf,
-                            62.0,
+                            coord_w,
                             allow_int,
                             editable,
                             self.coords_err,
@@ -2285,7 +2313,7 @@ impl KlickApp {
                             p,
                             "fixed_y",
                             &mut self.y_buf,
-                            62.0,
+                            coord_w,
                             allow_int,
                             editable,
                             self.coords_err,
@@ -2533,6 +2561,9 @@ impl KlickApp {
             });
 
             if self.config.settings.humanize {
+                let card_w = ui.available_width();
+                let spread_gap = if card_w < 395.0 { 4.0 } else { 10.0 };
+                let hold_w = if card_w < 395.0 { 46.0 } else { 56.0 };
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -2572,7 +2603,7 @@ impl KlickApp {
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(spread_gap);
                     ui.label(
                         RichText::new("Spread ±")
                             .font(FontId::proportional(11.5))
@@ -2619,7 +2650,7 @@ impl KlickApp {
                         p,
                         "hold_min",
                         &mut self.hold_min_buf,
-                        56.0,
+                        hold_w,
                         allow_float,
                         editable,
                         self.human_err,
@@ -2649,7 +2680,7 @@ impl KlickApp {
                         p,
                         "hold_max",
                         &mut self.hold_max_buf,
-                        56.0,
+                        hold_w,
                         allow_float,
                         editable,
                         self.human_err,
@@ -2698,6 +2729,7 @@ impl KlickApp {
         let active = self.engine.is_active();
         let editable = !active && self.pending_start_at.is_none();
         ui.horizontal(|ui| {
+            let trig_w = (ui.available_width() * 0.34).clamp(104.0, 132.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.allocate_ui_with_layout(
                 Vec2::new(52.0, CONTROL_H),
@@ -2722,7 +2754,7 @@ impl KlickApp {
                 &mut trig,
                 &[(TriggerMode::Toggle, "Toggle"), (TriggerMode::Hold, "Hold")],
                 editable,
-                132.0,
+                trig_w,
             ) {
                 self.trigger_is_hold
                     .store(trig == TriggerMode::Hold, Ordering::Release);
@@ -2803,12 +2835,15 @@ impl KlickApp {
 
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(
-                    "Panic stop: Esc or move pointer to top-left corner (0, 0)   •   Supports Mouse4 / Mouse5",
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Panic stop: Esc or move pointer to top-left corner (0, 0)   •   Supports Mouse4 / Mouse5",
+                    )
+                    .font(FontId::proportional(10.5))
+                    .color(p.text_faint),
                 )
-                .font(FontId::proportional(10.5))
-                .color(p.text_faint),
+                .wrap(),
             );
         });
     }
@@ -2848,13 +2883,14 @@ impl KlickApp {
             ModalDialog::ProfileIO { .. } => "Klick Profile",
         };
 
+        let modal_w = (ctx.screen_rect().width() - 36.0).clamp(300.0, WINDOW_WIDTH - 48.0);
         egui::Window::new(dialog_title)
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(WINDOW_WIDTH - 48.0, 0.0))
+            .fixed_size(Vec2::new(modal_w, 0.0))
             .frame(
                 Frame::new()
                     .fill(p.surface)
@@ -3322,6 +3358,22 @@ impl eframe::App for KlickApp {
         );
 
         // Adapt window height only when sections collapse/expand, preserving manual/AltSnap resizes.
+        let (maximized, fullscreen, cur_size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.maximized == Some(true),
+                vp.fullscreen == Some(true),
+                vp.inner_rect.map(|r| r.size()),
+            )
+        });
+        if self.auto_resize_frames == 0 && !maximized && !fullscreen {
+            if let (Some(cur), Some(last)) = (cur_size, self.last_auto_size) {
+                if (cur.x - last.x).abs() > 6.0 || (cur.y - last.y).abs() > 6.0 {
+                    self.user_resized = true;
+                }
+            }
+        }
+
         let layout_sig = LayoutSig {
             mini_hud: self.mini_hud,
             banner: self.banner.is_some(),
@@ -3335,26 +3387,50 @@ impl eframe::App for KlickApp {
         };
         if self.last_layout_sig != Some(layout_sig) {
             self.last_layout_sig = Some(layout_sig);
-            self.auto_resize_frames = 3;
+            if !self.user_resized && !maximized && !fullscreen {
+                self.auto_resize_frames = 3;
+            }
         }
         if self.auto_resize_frames > 0 {
-            self.auto_resize_frames -= 1;
-            if self.mini_hud {
-                let target_h = measured_h.clamp(48.0, 96.0);
-                if (target_h - self.last_target_h).abs() >= 1.5 {
-                    self.last_target_h = target_h;
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, target_h)));
-                }
+            if maximized || fullscreen || self.user_resized {
+                self.auto_resize_frames = 0;
             } else {
-                let min_h = if self.modal.is_some() { 380.0 } else { 490.0 };
-                let target_h = measured_h.clamp(min_h, 880.0);
-                if (target_h - self.last_target_h).abs() >= 1.5 {
-                    let cur_w = ctx
-                        .input(|i| i.viewport().inner_rect.map(|r| r.width()))
-                        .unwrap_or(WINDOW_WIDTH)
-                        .max(WINDOW_WIDTH);
-                    self.last_target_h = target_h;
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(cur_w, target_h)));
+                self.auto_resize_frames -= 1;
+                if self.mini_hud {
+                    let target_h = measured_h.clamp(48.0, 96.0);
+                    let cur_w = if self.user_resized {
+                        cur_size.map(|s| s.x).unwrap_or(348.0).max(MIN_HUD_W)
+                    } else {
+                        348.0
+                    };
+                    if (target_h - self.last_target_h).abs() >= 1.5
+                        || cur_size.is_some_and(|s| !self.user_resized && (s.x - cur_w).abs() >= 1.5)
+                    {
+                        self.last_target_h = target_h;
+                        self.last_auto_size = Some(Vec2::new(cur_w, target_h));
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                            cur_w, target_h,
+                        )));
+                    }
+                } else {
+                    let min_h = if self.modal.is_some() { 380.0 } else { 490.0 };
+                    let target_h = measured_h.clamp(min_h, 880.0);
+                    if (target_h - self.last_target_h).abs() >= 1.5 {
+                        let cur_w = self
+                            .last_auto_size
+                            .map(|s| s.x)
+                            .or_else(|| cur_size.map(|s| s.x))
+                            .unwrap_or(WINDOW_WIDTH)
+                            .max(MIN_FULL_W);
+                        self.last_target_h = target_h;
+                        self.last_auto_size = Some(Vec2::new(cur_w, target_h));
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(
+                            cur_w, target_h,
+                        )));
+                    }
+                }
+                if self.auto_resize_frames == 0 && self.last_auto_size.is_none() {
+                    self.last_auto_size = cur_size;
                 }
             }
         }

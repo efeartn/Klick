@@ -54,7 +54,7 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
 
 ---
 
-## Pure Native Performance (`v1.2.1`)
+## Pure Native Performance (`v1.2.2`)
 
 Standalone native desktop auto-clicker designed for instant startup, event-driven zero-wakeup idle CPU, minimal memory footprint, and deterministic click timing across Windows, macOS, and Linux:
 
@@ -62,10 +62,10 @@ Standalone native desktop auto-clicker designed for instant startup, event-drive
 - **Instant Launch & Live Telemetry:** Opens cleanly in under **`200 ms`** with a live CPS sparkline (peak & average hover stats), per-run Fixed/Timer progress bar, breathing status pill, and live taskbar CPS title.
 - **Stop-After Timer & Multi-Point Sequences:** Run indefinitely, stop after a fixed click count, or auto-stop via **Timer** (`sec` / `min` / `hr`), plus pick ordered multi-point **Fixed XY** target sequences (up to 32 points).
 - **Compact Mini-HUD & Profile Sharing:** Collapse Klick into an always-on-top floating **Mini-HUD** bar anytime, import/export profiles as JSON, or launch straight into a preset/file via `--profile <Preset|File.json>`.
-- **Safe & Adaptive Workspace:** Inactive sections collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
+- **Safe & Adaptive Workspace:** Inactive sections collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) and responsive layout down to `380 × 300` compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
 - **Multi-Monitor Coordinate Picker:** Fullscreen crosshair overlay with a pulsing target ring, cursor-anchored coordinate pill, and multi-monitor top-left corner failsafe.
 - **Follow Cursor & `10 ms` Default:** Ready immediately on launch to click at your pointer (`10 ms` / `~100 CPS`), scaling from `1 click/hour` up to **`1,000 CPS`** (`1 ms` interval).
-- **Zero-Delay Global Triggers & Localized Keycaps:** Press **`F6`** (`Toggle` or `Hold`), bind **Mouse4 / Mouse5**, Numpad, or localized keyboard keys with laptop `Fn` prefix filtering, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
+- **Zero-Delay Global Triggers & Localized Keycaps:** Press **`F6`** (`Toggle` or `Hold`) via a lock-free Windows keyboard hook fast-path, bind **Mouse4 / Mouse5**, Numpad, or localized keyboard keys with laptop `Fn` prefix filtering, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
 
 ---
 
@@ -156,7 +156,7 @@ cargo run --release -- --smoke-test
 Klick/
 ├── src/
 │   ├── main.rs                 # Entrypoint, CLI (--version / --smoke-test / --profile), eframe setup
-│   ├── meta.rs                 # App name, version (1.2.1), embedded icon
+│   ├── meta.rs                 # App name, version (1.2.2), embedded icon
 │   ├── core/
 │   │   ├── clicker.rs          # Lock-free telemetry, Humanizer worker, corner failsafe
 │   │   ├── config.rs           # Schema-validated persistent config & profile presets

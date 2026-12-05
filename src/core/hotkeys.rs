@@ -330,6 +330,96 @@ pub fn conflicts_with_numeric_entry(binding: &str) -> bool {
     false
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn binding_fast_vk(binding: &str) -> u32 {
+    let norm = normalize_binding(binding, "f6");
+    if norm.starts_with("mouse:") {
+        return u32::MAX;
+    }
+    if matches!(norm.as_str(), "shift" | "ctrl" | "alt") {
+        // Generic modifier names may arrive as left or right VK codes depending on OS hook/config.
+        return 0;
+    }
+    if let Some(rest) = norm.strip_prefix('f') {
+        if let Ok(n) = rest.parse::<u32>() {
+            if (1..=24).contains(&n) {
+                return 111 + n;
+            }
+        }
+    }
+    if norm.len() == 1 {
+        let b = norm.as_bytes()[0];
+        if b.is_ascii_digit() {
+            return b as u32;
+        }
+        if b.is_ascii_lowercase() {
+            return b.to_ascii_uppercase() as u32;
+        }
+    }
+    if let Some(vk) = oem_name_to_vk(&norm) {
+        return vk;
+    }
+    if let Some(digits) = norm.strip_prefix("vk") {
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(vk) = digits.parse::<u32>() {
+                if vk > 0 && vk < u32::MAX {
+                    return vk;
+                }
+            }
+        }
+    }
+    match norm.as_str() {
+        "backspace" => 8,
+        "tab" => 9,
+        "num_clear" => 12,
+        "enter" => 13,
+        "pause" => 19,
+        "caps_lock" => 20,
+        "esc" => 27,
+        "space" => 32,
+        "page_up" => 33,
+        "page_down" => 34,
+        "end" => 35,
+        "home" => 36,
+        "left" => 37,
+        "up" => 38,
+        "right" => 39,
+        "down" => 40,
+        "print_screen" => 44,
+        "insert" => 45,
+        "delete" => 46,
+        "cmd" => 91,
+        "cmd_r" => 92,
+        "menu" => 93,
+        "num_lock" => 144,
+        "scroll_lock" => 145,
+        "shift_r" => 161,
+        "ctrl_l" => 162,
+        "ctrl_r" => 163,
+        "alt_l" => 164,
+        "alt_r" => 165,
+        "browser_back" => 166,
+        "browser_forward" => 167,
+        "browser_refresh" => 168,
+        "browser_stop" => 169,
+        "browser_search" => 170,
+        "browser_favorites" => 171,
+        "browser_home" => 172,
+        "media_volume_mute" => 173,
+        "media_volume_down" => 174,
+        "media_volume_up" => 175,
+        "media_next" => 176,
+        "media_previous" => 177,
+        "media_stop" => 178,
+        "media_play_pause" => 179,
+        "launch_mail" => 180,
+        "launch_media" => 181,
+        "launch_app1" => 182,
+        "launch_app2" => 183,
+        _ => 0,
+    }
+}
+
 struct SharedState {
     binding: String,
     recording: bool,
@@ -433,6 +523,7 @@ fn dispatch_input(
         return;
     }
 
+    let mut fast_filter_update: Option<(String, bool)> = None;
     let event: Option<TriggerEvent> = {
         let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
         if st.recording {
@@ -442,9 +533,11 @@ fn dispatch_input(
             st.recording = false;
             st.held = false;
             if norm == PANIC_KEY {
+                fast_filter_update = Some((st.binding.clone(), false));
                 Some(TriggerEvent::RecordCancelled)
             } else {
                 st.binding = norm.clone();
+                fast_filter_update = Some((st.binding.clone(), false));
                 Some(TriggerEvent::Recorded(norm))
             }
         } else if pressed && norm == PANIC_KEY {
@@ -466,6 +559,11 @@ fn dispatch_input(
             None
         }
     };
+
+    #[cfg(target_os = "windows")]
+    if let Some((b, rec)) = fast_filter_update {
+        platform::sync_fast_filter(&b, rec);
+    }
 
     if let Some(ev) = event {
         callback(ev);
@@ -501,6 +599,13 @@ mod platform {
     }
 
     static ACTIVE_CTX: OnceLock<Mutex<Option<Arc<ActiveHookCtx>>>> = OnceLock::new();
+    static FAST_VK: AtomicU32 = AtomicU32::new(0);
+    static FAST_RECORDING: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn sync_fast_filter(binding: &str, recording: bool) {
+        FAST_VK.store(binding_fast_vk(binding), Ordering::Release);
+        FAST_RECORDING.store(recording, Ordering::Release);
+    }
 
     fn ctx_slot() -> &'static Mutex<Option<Arc<ActiveHookCtx>>> {
         ACTIVE_CTX.get_or_init(|| Mutex::new(None))
@@ -513,6 +618,12 @@ mod platform {
                 && kb.dwExtraInfo != INJECTED_MARKER
                 && !matches!(kb.vkCode, 0 | 0xE7 | 0xFF)
             {
+                if !FAST_RECORDING.load(Ordering::Relaxed) {
+                    let target_vk = FAST_VK.load(Ordering::Relaxed);
+                    if target_vk != 0 && kb.vkCode != 27 && kb.vkCode != target_vk {
+                        return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+                    }
+                }
                 let msg = wparam as u32;
                 let pressed = match msg {
                     WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
@@ -585,6 +696,10 @@ mod platform {
                 return;
             }
             self.running.store(true, Ordering::Release);
+            {
+                let st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                sync_fast_filter(&st.binding, st.recording);
+            }
             *ctx_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(ActiveHookCtx {
                 shared: Arc::clone(&self.shared),
                 callback: Arc::clone(&self.callback),
@@ -648,6 +763,10 @@ mod platform {
         }
 
         pub fn notify_config_changed(&self) {
+            {
+                let st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                sync_fast_filter(&st.binding, st.recording);
+            }
             let tid = self.thread_id.load(Ordering::Acquire);
             if tid != 0 {
                 unsafe {
@@ -658,6 +777,8 @@ mod platform {
 
         pub fn stop(&self) {
             self.running.store(false, Ordering::Release);
+            FAST_VK.store(0, Ordering::Release);
+            FAST_RECORDING.store(false, Ordering::Release);
             let tid = self.thread_id.load(Ordering::Acquire);
             if tid != 0 {
                 unsafe {
@@ -1274,6 +1395,17 @@ mod tests {
         assert_eq!(vk_to_name(226).as_deref(), Some("oem_102"));
         assert_eq!(normalize_binding("vk255", "f6"), "f6");
         assert_eq!(normalize_binding("vk231", "f6"), "f6");
+    }
+
+    #[test]
+    fn fast_vk_mapping_covers_common_bindings() {
+        assert_eq!(binding_fast_vk("f6"), 117);
+        assert_eq!(binding_fast_vk("a"), 0x41);
+        assert_eq!(binding_fast_vk("vk96"), 96);
+        assert_eq!(binding_fast_vk("mouse:x1"), u32::MAX);
+        assert_eq!(binding_fast_vk("alt"), 0);
+        assert_eq!(binding_fast_vk("ctrl"), 0);
+        assert_eq!(binding_fast_vk("shift"), 0);
     }
 
     #[test]

@@ -208,7 +208,7 @@ impl ProfileSettings {
             "hr" => 3600.0,
             _ => 1.0,
         };
-        clamp_f64(self.duration_value * mult, 1.0, 86_400.0)
+        clamp_f64(self.duration_value * mult, 0.1, 86_400.0)
     }
 
     pub fn summary(&self) -> String {
@@ -567,6 +567,9 @@ mod tests {
         assert!(cfg.settings.humanize);
 
         cfg.settings.repeat_mode = "timer".to_string();
+        cfg.settings.duration_value = 0.5;
+        cfg.settings.duration_unit = "sec".to_string();
+        assert!((cfg.settings.duration_secs() - 0.5).abs() < 1e-6);
         cfg.settings.duration_value = 2.5;
         cfg.settings.duration_unit = "min".to_string();
         cfg.settings.position_mode = "fixed".to_string();

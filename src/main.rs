@@ -124,9 +124,12 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = ViewportBuilder::default()
         .with_title(APP_NAME)
+        .with_app_id(APP_NAME)
         .with_inner_size(Vec2::new(WINDOW_WIDTH, 560.0))
-        .with_min_inner_size(Vec2::new(320.0, 56.0))
-        .with_resizable(true);
+        .with_min_inner_size(Vec2::new(380.0, 300.0))
+        .with_decorations(true)
+        .with_resizable(true)
+        .with_drag_and_drop(false);
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
