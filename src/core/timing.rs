@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ impl Drop for HighResolutionTimer {
 }
 
 pub struct StopSignal {
+    triggered: AtomicBool,
     lock: Mutex<bool>,
     cv: Condvar,
 }
@@ -49,16 +51,18 @@ pub struct StopSignal {
 impl StopSignal {
     pub fn new() -> Self {
         Self {
+            triggered: AtomicBool::new(false),
             lock: Mutex::new(false),
             cv: Condvar::new(),
         }
     }
 
     pub fn is_set(&self) -> bool {
-        *self.lock.lock().unwrap_or_else(|e| e.into_inner())
+        self.triggered.load(Ordering::Acquire)
     }
 
     pub fn set(&self) {
+        self.triggered.store(true, Ordering::Release);
         let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         *guard = true;
         self.cv.notify_all();
@@ -66,6 +70,9 @@ impl StopSignal {
 
     pub fn wait_until(&self, deadline: Instant) -> bool {
         loop {
+            if self.is_set() {
+                return false;
+            }
             let now = Instant::now();
             if now >= deadline {
                 return !self.is_set();
@@ -126,5 +133,14 @@ mod tests {
     #[test]
     fn high_res_timer_guard_constructs() {
         let _guard = HighResolutionTimer::new(1);
+    }
+
+    #[test]
+    fn stop_signal_fast_path_reflects_state() {
+        let sig = StopSignal::new();
+        assert!(!sig.is_set());
+        sig.set();
+        assert!(sig.is_set());
+        assert!(!sig.wait_for(Duration::from_millis(50)));
     }
 }

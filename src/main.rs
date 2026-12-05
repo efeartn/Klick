@@ -56,7 +56,10 @@ fn run_smoke_test() -> i32 {
 }
 
 fn load_window_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    let img = image::load_from_memory(ICON_PNG)
+        .ok()?
+        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
     let (width, height) = img.dimensions();
     Some(egui::IconData {
         rgba: img.into_raw(),

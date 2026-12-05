@@ -54,18 +54,18 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
 
 ---
 
-## Pure Native Performance (`v1.2.0`)
+## Pure Native Performance (`v1.2.1`)
 
-Standalone native desktop auto-clicker built in **Rust** for instant startup, minimal footprint, and deterministic click timing across Windows, macOS, and Linux:
+Standalone native desktop auto-clicker designed for instant startup, event-driven zero-wakeup idle CPU, minimal memory footprint, and deterministic click timing across Windows, macOS, and Linux:
 
-- **Single Native Executable:** Ships as a standalone **`~5 MB`** binary with zero runtime dependencies or temporary extraction delays.
+- **Single Native Executable:** Ships as a standalone **`~5 MB`** LTO-optimized binary with zero runtime dependencies or temporary extraction delays.
 - **Instant Launch & Live Telemetry:** Opens cleanly in under **`200 ms`** with a live CPS sparkline (peak & average hover stats), per-run Fixed/Timer progress bar, breathing status pill, and live taskbar CPS title.
 - **Stop-After Timer & Multi-Point Sequences:** Run indefinitely, stop after a fixed click count, or auto-stop via **Timer** (`sec` / `min` / `hr`), plus pick ordered multi-point **Fixed XY** target sequences (up to 32 points).
 - **Compact Mini-HUD & Profile Sharing:** Collapse Klick into an always-on-top floating **Mini-HUD** bar anytime, import/export profiles as JSON, or launch straight into a preset/file via `--profile <Preset|File.json>`.
 - **Safe & Adaptive Workspace:** Inactive sections collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
 - **Multi-Monitor Coordinate Picker:** Fullscreen crosshair overlay with a pulsing target ring, cursor-anchored coordinate pill, and multi-monitor top-left corner failsafe.
 - **Follow Cursor & `10 ms` Default:** Ready immediately on launch to click at your pointer (`10 ms` / `~100 CPS`), scaling from `1 click/hour` up to **`1,000 CPS`** (`1 ms` interval).
-- **Zero-Delay Global Triggers & `Esc` Panic:** Press **`F6`** (`Toggle` or `Hold`), bind **Mouse4 / Mouse5** or Numpad/punctuation keys via the keycap button, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
+- **Zero-Delay Global Triggers & Localized Keycaps:** Press **`F6`** (`Toggle` or `Hold`), bind **Mouse4 / Mouse5**, Numpad, or localized keyboard keys with laptop `Fn` prefix filtering, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
 
 ---
 
@@ -113,7 +113,7 @@ Wayland isolates display clients from reading global keys or injecting synthetic
 | **Default** | `10 ms` (`~100 CPS`) | `Follow Cursor` | `Left · 1x · Infinite` | Off |
 | **Fast** | `500 CPS` | Keeps current mode | `Left · 1x · Infinite` | Off |
 | **Humanized** | `12 CPS` | Keeps current mode | `Left · 1x · Infinite` | `±15 % σ` jitter, `18–42 ms` hold duty, `±2 px` spread |
-| **Custom** | User-defined (`ms` / `sec` / `min` / `CPS`) | `Follow Cursor` or `Fixed XY` | `Left` / `Right` / `Middle` · `1x` / `2x` · `Infinite` / `Fixed` | Optional |
+| **Custom** | User-defined (`ms` / `sec` / `min` / `CPS`) | `Follow Cursor` or `Fixed XY` | `Left` / `Right` / `Middle` · `1x` / `2x` · `Infinite` / `Fixed` / `Timer` | Optional |
 
 ### Precision Timing & Cross-Platform Backends
 - **Windows:** Pre-built Win32 `SendInput` structs, RAII `timeBeginPeriod(1)` 1 ms multimedia timer, and low-level `WH_KEYBOARD_LL` + on-demand `WH_MOUSE_LL` (`Mouse4`/`Mouse5`) hooks.
@@ -156,7 +156,7 @@ cargo run --release -- --smoke-test
 Klick/
 ├── src/
 │   ├── main.rs                 # Entrypoint, CLI (--version / --smoke-test / --profile), eframe setup
-│   ├── meta.rs                 # App name, version (1.2.0), embedded icon
+│   ├── meta.rs                 # App name, version (1.2.1), embedded icon
 │   ├── core/
 │   │   ├── clicker.rs          # Lock-free telemetry, Humanizer worker, corner failsafe
 │   │   ├── config.rs           # Schema-validated persistent config & profile presets

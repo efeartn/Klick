@@ -18,7 +18,9 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
     let s: &str = match vk {
         8 => "backspace",
         9 => "tab",
+        12 => "num_clear",
         13 => "enter",
+        16 => "shift",
         17 => "ctrl",
         18 => "alt",
         19 => "pause",
@@ -48,6 +50,13 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         163 => "ctrl_r",
         164 => "alt_l",
         165 => "alt_r",
+        166 => "browser_back",
+        167 => "browser_forward",
+        168 => "browser_refresh",
+        169 => "browser_stop",
+        170 => "browser_search",
+        171 => "browser_favorites",
+        172 => "browser_home",
         173 => "media_volume_mute",
         174 => "media_volume_down",
         175 => "media_volume_up",
@@ -55,6 +64,10 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         177 => "media_previous",
         178 => "media_stop",
         179 => "media_play_pause",
+        180 => "launch_mail",
+        181 => "launch_media",
+        182 => "launch_app1",
+        183 => "launch_app2",
         186 => ";",
         187 => "=",
         188 => ",",
@@ -66,11 +79,65 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         220 => "\\",
         221 => "]",
         222 => "'",
+        223 => "oem_8",
+        226 => "oem_102",
         0x30..=0x39 => return Some(((vk as u8) as char).to_string()),
         0x41..=0x5A => return Some(((vk as u8 as char).to_ascii_lowercase()).to_string()),
         _ => return None,
     };
     Some(s.to_string())
+}
+
+fn oem_name_to_vk(name: &str) -> Option<u32> {
+    match name {
+        ";" => Some(186),
+        "=" => Some(187),
+        "," => Some(188),
+        "-" => Some(189),
+        "." => Some(190),
+        "/" => Some(191),
+        "`" => Some(192),
+        "[" => Some(219),
+        "\\" => Some(220),
+        "]" => Some(221),
+        "'" => Some(222),
+        "oem_8" => Some(223),
+        "oem_102" => Some(226),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win32_vk_label(vk: u32) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC,
+    };
+
+    let ch_raw = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) } & 0x7FFF;
+    if ch_raw != 0 {
+        if let Some(ch) = char::from_u32(ch_raw) {
+            if !ch.is_control() && !ch.is_whitespace() {
+                return Some(ch.to_uppercase().to_string());
+            }
+        }
+    }
+
+    let sc = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) };
+    if sc != 0 {
+        let mut buf = [0u16; 64];
+        let len = unsafe {
+            GetKeyNameTextW(((sc & 0xFF) << 16) as i32, buf.as_mut_ptr(), buf.len() as i32)
+        };
+        if len > 0 {
+            let text = String::from_utf16_lossy(&buf[..len as usize])
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
 }
 
 pub fn normalize_binding(binding: &str, default: &str) -> String {
@@ -81,6 +148,9 @@ pub fn normalize_binding(binding: &str, default: &str) -> String {
     if let Some(digits) = cleaned.strip_prefix("vk") {
         if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
             if let Ok(vk) = digits.parse::<u32>() {
+                if matches!(vk, 0 | 0xE7 | 0xFF) {
+                    return default.to_string();
+                }
                 if let Some(name) = vk_to_name(vk) {
                     return name;
                 }
@@ -92,25 +162,106 @@ pub fn normalize_binding(binding: &str, default: &str) -> String {
 
 pub fn display_name(binding: &str) -> String {
     let norm = normalize_binding(binding, "f6");
-    match norm.as_str() {
-        "mouse:x1" => return "Mouse4".to_string(),
-        "mouse:x2" => return "Mouse5".to_string(),
-        "vk96" => return "Num 0".to_string(),
-        "vk97" => return "Num 1".to_string(),
-        "vk98" => return "Num 2".to_string(),
-        "vk99" => return "Num 3".to_string(),
-        "vk100" => return "Num 4".to_string(),
-        "vk101" => return "Num 5".to_string(),
-        "vk102" => return "Num 6".to_string(),
-        "vk103" => return "Num 7".to_string(),
-        "vk104" => return "Num 8".to_string(),
-        "vk105" => return "Num 9".to_string(),
-        "vk106" => return "Num *".to_string(),
-        "vk107" => return "Num +".to_string(),
-        "vk109" => return "Num -".to_string(),
-        "vk110" => return "Num .".to_string(),
-        "vk111" => return "Num /".to_string(),
-        _ => {}
+    let special = match norm.as_str() {
+        "mouse:x1" => "Mouse4",
+        "mouse:x2" => "Mouse5",
+        "vk96" => "Num 0",
+        "vk97" => "Num 1",
+        "vk98" => "Num 2",
+        "vk99" => "Num 3",
+        "vk100" => "Num 4",
+        "vk101" => "Num 5",
+        "vk102" => "Num 6",
+        "vk103" => "Num 7",
+        "vk104" => "Num 8",
+        "vk105" => "Num 9",
+        "vk106" => "Num *",
+        "vk107" => "Num +",
+        "vk108" => "Num ,",
+        "vk109" => "Num -",
+        "vk110" => "Num .",
+        "vk111" => "Num /",
+        "num_clear" => "Num 5",
+        "shift" => "LShift",
+        "shift_r" => "RShift",
+        "ctrl" => "Ctrl",
+        "ctrl_l" => "LCtrl",
+        "ctrl_r" => "RCtrl",
+        "alt" => "Alt",
+        "alt_l" => "LAlt",
+        "alt_r" => "RAlt",
+        "cmd" => {
+            if cfg!(target_os = "windows") {
+                "Win"
+            } else if cfg!(target_os = "macos") {
+                "Cmd"
+            } else {
+                "Super"
+            }
+        }
+        "cmd_r" => {
+            if cfg!(target_os = "windows") {
+                "RWin"
+            } else if cfg!(target_os = "macos") {
+                "RCmd"
+            } else {
+                "RSuper"
+            }
+        }
+        "media_volume_mute" => "Mute",
+        "media_volume_down" => "Vol -",
+        "media_volume_up" => "Vol +",
+        "media_next" => "Next",
+        "media_previous" => "Prev",
+        "media_stop" => "Stop",
+        "media_play_pause" => "Play/Pause",
+        "browser_back" => "Back",
+        "browser_forward" => "Forward",
+        "browser_refresh" => "Refresh",
+        "browser_stop" => "Stop",
+        "browser_search" => "Search",
+        "browser_favorites" => "Favorites",
+        "browser_home" => "Home",
+        "launch_mail" => "Mail",
+        "launch_media" => "Media",
+        "launch_app1" => "App 1",
+        "launch_app2" => "App 2",
+        "print_screen" => "PrtSc",
+        "caps_lock" => "CapsLock",
+        "num_lock" => "NumLock",
+        "scroll_lock" => "ScrLock",
+        "page_up" => "PgUp",
+        "page_down" => "PgDn",
+        _ => "",
+    };
+    if !special.is_empty() {
+        return special.to_string();
+    }
+
+    if let Some(vk) = oem_name_to_vk(&norm) {
+        #[cfg(target_os = "windows")]
+        if let Some(lbl) = win32_vk_label(vk) {
+            return lbl;
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = vk;
+        return match norm.as_str() {
+            "oem_102" => "<".to_string(),
+            "oem_8" => "OEM 8".to_string(),
+            _ => norm.to_uppercase(),
+        };
+    }
+
+    if let Some(digits) = norm.strip_prefix("vk") {
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(code) = digits.parse::<u32>() {
+                #[cfg(target_os = "windows")]
+                if let Some(lbl) = win32_vk_label(code) {
+                    return lbl;
+                }
+                return format!("Key {code}");
+            }
+        }
     }
 
     if let Some(rest) = norm.strip_prefix('f') {
@@ -161,6 +312,13 @@ pub fn conflicts_with_numeric_entry(binding: &str) -> bool {
             | "right"
             | "home"
             | "end"
+            | "num_clear"
+    ) {
+        return true;
+    }
+    if matches!(
+        display_name(&norm).as_str(),
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "." | "-"
     ) {
         return true;
     }
@@ -351,7 +509,10 @@ mod platform {
     unsafe extern "system" fn kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 && lparam != 0 {
             let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-            if (kb.flags & LLKHF_INJECTED) == 0 && kb.dwExtraInfo != INJECTED_MARKER {
+            if (kb.flags & LLKHF_INJECTED) == 0
+                && kb.dwExtraInfo != INJECTED_MARKER
+                && !matches!(kb.vkCode, 0 | 0xE7 | 0xFF)
+            {
                 let msg = wparam as u32;
                 let pressed = match msg {
                     WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
@@ -1069,23 +1230,50 @@ mod tests {
     fn vk_normalization_and_display() {
         assert_eq!(normalize_binding("VK117", "f6"), "f6");
         assert_eq!(normalize_binding("vk27", "f6"), "esc");
+        assert_eq!(normalize_binding("vk186", "f6"), ";");
         assert_eq!(normalize_binding("vk192", "f6"), "`");
         assert_eq!(normalize_binding("vk189", "f6"), "-");
+        assert_eq!(normalize_binding("vk226", "f6"), "oem_102");
+        assert_eq!(normalize_binding("vk255", "f6"), "f6");
+        assert_eq!(normalize_binding("vk0", "f6"), "f6");
         assert_eq!(normalize_binding("", "f6"), "f6");
         assert_eq!(display_name("f6"), "F6");
-        assert_eq!(display_name("vk189"), "-");
         assert_eq!(display_name("mouse:x1"), "Mouse4");
         assert_eq!(display_name("mouse:x2"), "Mouse5");
         assert_eq!(display_name("vk96"), "Num 0");
+        assert_eq!(display_name("vk108"), "Num ,");
+        assert_eq!(display_name("vk12"), "Num 5");
+        assert_eq!(display_name("vk180"), "Mail");
+        for code_str in ["vk186", "vk189", "vk219", "vk226", "vk240"] {
+            let disp = display_name(code_str);
+            assert!(!disp.is_empty(), "empty display for {code_str}");
+            assert!(
+                !disp.starts_with("Vk") && !disp.starts_with("vk"),
+                "raw vk leaked for {code_str}: {disp}"
+            );
+        }
     }
 
     #[test]
     fn numeric_conflicts_checked() {
         assert!(conflicts_with_numeric_entry("5"));
         assert!(conflicts_with_numeric_entry("vk97"));
+        assert!(conflicts_with_numeric_entry("vk12"));
         assert!(conflicts_with_numeric_entry("backspace"));
         assert!(!conflicts_with_numeric_entry("f6"));
+        assert!(!conflicts_with_numeric_entry("vk186"));
         assert!(!conflicts_with_numeric_entry("mouse:x1"));
+    }
+
+    #[test]
+    fn fn_prefix_and_oem_vk_codes_cleanly_mapped() {
+        assert_eq!(vk_to_name(12).as_deref(), Some("num_clear"));
+        assert_eq!(vk_to_name(166).as_deref(), Some("browser_back"));
+        assert_eq!(vk_to_name(180).as_deref(), Some("launch_mail"));
+        assert_eq!(vk_to_name(223).as_deref(), Some("oem_8"));
+        assert_eq!(vk_to_name(226).as_deref(), Some("oem_102"));
+        assert_eq!(normalize_binding("vk255", "f6"), "f6");
+        assert_eq!(normalize_binding("vk231", "f6"), "f6");
     }
 
     #[test]

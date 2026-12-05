@@ -2,6 +2,16 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.1] - 2026-12-05
+
+### Fixed
+- **Localized Hotkey Keycaps & Laptop `Fn` Filtering (`src/core/hotkeys.rs`)**: Ignored synthetic `0` / `VK_PACKET` (`0xE7`) / laptop `Fn` prefix (`0xFF`) hook events so `Fn + F6` binds cleanly instead of recording `Vk255`, healed stored `vk0`/`vk255` configs on load, mapped remaining standard browser/launch/clear VK codes (`12`, `16`, `166..172`, `180..183`, `223`, `226`), and resolved OEM / `vkNNN` labels via Win32 `MapVirtualKeyW` + `GetKeyNameTextW` so localized layouts display the true printed keycap (never raw `Vk186`).
+- **Modal Hotkey Suspension & Timer Double-Click Guard (`src/ui/app.rs`, `src/core/clicker.rs`)**: Suspended global triggers whenever a modal dialog (including Profile JSON import/export) is open, automatically cancelled active hotkey recording when opening Mini-HUD, modals, or Coordinate Picker, and checked Timer `end_deadline` before the second click of a `2x` double-click.
+
+### Changed & Optimized
+- **Zero-Wakeup Idle & Lock-Free Spin Timing (`src/core/timing.rs`, `src/core/clicker.rs`, `src/ui/app.rs`)**: Added an `AtomicBool` fast-path to `StopSignal::is_set()`, hoisted Humanizer RNG distributions outside the worker click loop, switched Light/Dark idle mode to event-driven zero-wakeup rendering (throttling minimized active telemetry to `250 ms` and `System` theme polling to `2,000 ms`), reused a single `EngineSnapshot` per UI frame, and cached `is_installed_in_programs`.
+- **Lower RAM & Smaller Release Build (`src/ui/theme.rs`, `src/main.rs`, `src/ui/app.rs`, `Cargo.toml`)**: Removed unused bundled emoji and fallback TTFs once native OS UI/monospace fonts load, downscaled embedded icon PNG textures (`64×64` window icon / `96×96` UI logo), allocated CPS timestamp queues lazily with automatic capacity shrinking, and enabled `lto = "fat"`.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added

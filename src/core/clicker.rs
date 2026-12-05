@@ -175,7 +175,7 @@ impl ClickEngine {
             current_point_idx: AtomicUsize::new(0),
             held_button: Mutex::new(None),
             timing: Mutex::new(TimingState {
-                timestamps: VecDeque::with_capacity(2048),
+                timestamps: VecDeque::new(),
                 run_start: None,
                 last_elapsed_secs: 0.0,
             }),
@@ -209,7 +209,7 @@ impl ClickEngine {
                 }
             }
         } else {
-            t.timestamps.clear();
+            clear_timestamps(&mut t);
         }
         let cps = if active { t.timestamps.len() } else { 0 };
         let elapsed_secs = if active {
@@ -244,7 +244,7 @@ impl ClickEngine {
         self.click_count.store(0, Ordering::Relaxed);
         self.clear_idle_targets();
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-        t.timestamps.clear();
+        clear_timestamps(&mut t);
         t.last_elapsed_secs = 0.0;
         if self.is_active() {
             t.run_start = Some(Instant::now());
@@ -309,7 +309,7 @@ impl ClickEngine {
 
         {
             let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-            t.timestamps.clear();
+            clear_timestamps(&mut t);
             if was_active {
                 if let Some(start) = t.run_start.take() {
                     t.last_elapsed_secs = Instant::now().saturating_duration_since(start).as_secs_f64();
@@ -372,6 +372,18 @@ impl ClickEngine {
                 }
             };
 
+        let hold_dist = if use_hold && (s.hold_max_ms - s.hold_min_ms).abs() >= 1e-6 {
+            let mode = (s.hold_min_ms + s.hold_max_ms) * 0.5;
+            Triangular::new(s.hold_min_ms, s.hold_max_ms, mode).ok()
+        } else {
+            None
+        };
+        let normal_dist = if sigma_s > 0.0 {
+            Normal::new(0.0, sigma_s).ok()
+        } else {
+            None
+        };
+
         let mut remaining = s.repeat_count;
         let mut seq_idx: usize = 0;
         let end_deadline = (s.max_duration_secs > 0.0)
@@ -431,19 +443,20 @@ impl ClickEngine {
             }
 
             let mut hold_s = 0.0;
+            let mut timer_expired = false;
             for idx in 0..clicks_per_action {
                 if stop.is_set() {
                     break;
                 }
+                if end_deadline.is_some_and(|end| Instant::now() >= end) {
+                    timer_expired = true;
+                    break;
+                }
                 if use_hold {
-                    let sampled_ms = if (s.hold_max_ms - s.hold_min_ms).abs() < 1e-6 {
-                        s.hold_min_ms
-                    } else {
-                        let mode = (s.hold_min_ms + s.hold_max_ms) * 0.5;
-                        Triangular::new(s.hold_min_ms, s.hold_max_ms, mode)
-                            .map(|dist| dist.sample(&mut rng))
-                            .unwrap_or(s.hold_min_ms)
-                    };
+                    let sampled_ms = hold_dist
+                        .as_ref()
+                        .map(|dist| dist.sample(&mut rng))
+                        .unwrap_or(s.hold_min_ms);
                     hold_s = (sampled_ms / 1000.0).min(hold_cap_s / clicks_per_action as f64);
                     self.press_button(s.button);
                     stop.wait_for(Duration::from_secs_f64(hold_s.max(0.0)));
@@ -467,6 +480,10 @@ impl ClickEngine {
                     }
                 }
             }
+            if timer_expired {
+                reason = StopReason::Completed;
+                break;
+            }
 
             if remaining > 0 {
                 remaining -= 1;
@@ -477,11 +494,9 @@ impl ClickEngine {
             }
 
             let mut delay_s = period_s;
-            if sigma_s > 0.0 {
-                if let Ok(normal) = Normal::new(0.0, sigma_s) {
-                    let noise = normal.sample(&mut rng).clamp(-2.5 * sigma_s, 2.5 * sigma_s);
-                    delay_s = (period_s + noise).max(MIN_INTERVAL_MS / 1000.0);
-                }
+            if let Some(normal) = &normal_dist {
+                let noise = normal.sample(&mut rng).clamp(-2.5 * sigma_s, 2.5 * sigma_s);
+                delay_s = (period_s + noise).max(MIN_INTERVAL_MS / 1000.0);
             }
             next_deadline += Duration::from_secs_f64(delay_s);
             let now = Instant::now();
@@ -507,7 +522,7 @@ impl ClickEngine {
         let was_active = self.active.swap(false, Ordering::AcqRel);
         {
             let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-            t.timestamps.clear();
+            clear_timestamps(&mut t);
             if was_active {
                 if let Some(start) = t.run_start.take() {
                     t.last_elapsed_secs = Instant::now().saturating_duration_since(start).as_secs_f64();
@@ -525,8 +540,19 @@ impl ClickEngine {
 
     fn record_timestamp(&self, now: Instant) {
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-        if t.timestamps.len() >= 8192 {
-            t.timestamps.pop_front();
+        if t.timestamps.len() >= 256 {
+            if let Some(cutoff) = now.checked_sub(Duration::from_secs(1)) {
+                while let Some(&front) = t.timestamps.front() {
+                    if front < cutoff {
+                        t.timestamps.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            while t.timestamps.len() >= 4096 {
+                t.timestamps.pop_front();
+            }
         }
         t.timestamps.push_back(now);
     }
@@ -535,6 +561,13 @@ impl ClickEngine {
         self.backend
             .position()
             .is_some_and(|(x, y)| is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin))
+    }
+}
+
+fn clear_timestamps(t: &mut TimingState) {
+    t.timestamps.clear();
+    if t.timestamps.capacity() > 512 {
+        t.timestamps.shrink_to(256);
     }
 }
 

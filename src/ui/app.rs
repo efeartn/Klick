@@ -273,6 +273,7 @@ pub struct KlickApp {
     staged_update: Option<(PathBuf, PathBuf, ReleaseInfo)>,
     transfer_cancel: Option<Arc<AtomicBool>>,
     installed_exe_path: Option<PathBuf>,
+    installed_in_programs: bool,
     banner: Option<BannerState>,
     modal: Option<ModalDialog>,
     preview_mode: bool,
@@ -398,7 +399,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Stop-After Timer & Compact Mini-HUD bar\n- Multi-Point Fixed XY click sequences\n- Profile JSON sharing & --profile CLI flag".to_string(),
+                    notes: "### Highlights\n- Localized hotkey keycaps & laptop Fn+F6 fix\n- Lock-free timing & zero-wakeup idle CPU mode\n- Lower RAM footprint via font & icon trimming".to_string(),
                     assets: vec![],
                 },
             }),
@@ -479,6 +480,7 @@ impl KlickApp {
             staged_update: None,
             transfer_cancel: None,
             installed_exe_path: None,
+            installed_in_programs: installer::is_installed_in_programs(None),
             banner,
             modal,
             preview_mode,
@@ -718,10 +720,18 @@ impl KlickApp {
         }
     }
 
+    fn cancel_hotkey_recording(&mut self) {
+        if self.recording_hotkey {
+            self.recording_hotkey = false;
+            self.hotkeys.set_recording(false);
+        }
+    }
+
     fn enter_mini_hud(&mut self, ctx: &egui::Context) {
         if self.mini_hud {
             return;
         }
+        self.cancel_hotkey_recording();
         self.modal = None;
         if self.last_target_h > 400.0 {
             self.saved_full_h = self.last_target_h;
@@ -883,6 +893,7 @@ impl KlickApp {
                                 auto_hide_at: None,
                             });
                         } else {
+                            self.cancel_hotkey_recording();
                             self.banner = None;
                             self.modal = Some(ModalDialog::UpdatePrompt { release });
                         }
@@ -975,6 +986,7 @@ impl KlickApp {
                     self.setup_busy = false;
                     self.transfer_cancel = None;
                     if kind == "portable" {
+                        self.installed_in_programs = true;
                         self.installed_exe_path = Some(path);
                         self.banner = Some(BannerState {
                             title: format!("{APP_NAME} installed to Windows Programs"),
@@ -1407,12 +1419,13 @@ impl KlickApp {
                 };
                 status_pill(ui, p, pill_state);
 
-                if cfg!(target_os = "windows") && !installer::is_installed_in_programs(None) {
+                if cfg!(target_os = "windows") && !self.installed_in_programs {
                     let btn = ghost_button(ui, p, "Setup", Vec2::new(50.0, 28.0), !self.setup_busy);
                     if btn
                         .on_hover_text(format!("Install {APP_NAME} to Windows Programs"))
                         .clicked()
                     {
+                        self.cancel_hotkey_recording();
                         self.modal = Some(ModalDialog::SetupPrompt {
                             create_desktop_shortcut: true,
                             has_local: installer::find_local_installer().is_some(),
@@ -1613,8 +1626,13 @@ impl KlickApp {
         ui.add_space(8.0);
     }
 
-    fn render_mini_hud(&mut self, ui: &mut Ui, p: &Palette, ctx: &egui::Context) {
-        let snap = self.engine.snapshot();
+    fn render_mini_hud(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        ctx: &egui::Context,
+        snap: &EngineSnapshot,
+    ) {
         let active = snap.active;
         let arming = self.pending_start_at.is_some();
 
@@ -1719,8 +1737,7 @@ impl KlickApp {
         }
     }
 
-    fn render_telemetry_card(&mut self, ui: &mut Ui, p: &Palette) {
-        let snap = self.engine.snapshot();
+    fn render_telemetry_card(&mut self, ui: &mut Ui, p: &Palette, snap: &EngineSnapshot) {
         let active = snap.active;
         let arming = self.pending_start_at.is_some();
 
@@ -1896,6 +1913,7 @@ impl KlickApp {
                     && editable
                 {
                     self.commit_all_fields();
+                    self.cancel_hotkey_recording();
                     self.modal = Some(ModalDialog::ProfileIO {
                         json_buf: self.config.export_profile_json().unwrap_or_default(),
                         copied_until: None,
@@ -2134,7 +2152,7 @@ impl KlickApp {
         });
     }
 
-    fn render_target_card(&mut self, ui: &mut Ui, p: &Palette) {
+    fn render_target_card(&mut self, ui: &mut Ui, p: &Palette, snap: &EngineSnapshot) {
         let editable = !self.engine.is_active() && self.pending_start_at.is_none();
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2301,6 +2319,7 @@ impl KlickApp {
                             .clicked()
                             && editable
                         {
+                            self.cancel_hotkey_recording();
                             self.picker_target = PickerTarget::SingleFixed;
                             self.picker.open(None);
                         }
@@ -2311,6 +2330,7 @@ impl KlickApp {
                             && editable
                         {
                             self.commit_coords();
+                            self.cancel_hotkey_recording();
                             self.config.settings.points =
                                 vec![(self.config.settings.fixed_x, self.config.settings.fixed_y)];
                             self.picker_target = PickerTarget::AppendSequence;
@@ -2362,6 +2382,7 @@ impl KlickApp {
                                 .clicked()
                                 && can_add
                             {
+                                self.cancel_hotkey_recording();
                                 self.picker_target = PickerTarget::AppendSequence;
                                 self.picker
                                     .open(Some(format!("Add Point #{}", pts_len + 1)));
@@ -2370,7 +2391,6 @@ impl KlickApp {
                     });
 
                     ui.add_space(6.0);
-                    let snap = self.engine.snapshot();
                     let mut remove_idx: Option<usize> = None;
                     let mut replace_idx: Option<usize> = None;
                     let pts = self.config.settings.points.clone();
@@ -2470,6 +2490,7 @@ impl KlickApp {
                             self.mark_custom();
                         }
                     } else if let Some(idx) = replace_idx {
+                        self.cancel_hotkey_recording();
                         self.picker_target = PickerTarget::ReplaceSequence(idx);
                         self.picker
                             .open(Some(format!("Move Point #{}", idx + 1)));
@@ -3222,13 +3243,15 @@ impl eframe::App for KlickApp {
         }
 
         // Sync palette with Light/Dark/System theme
-        let os_dark = system_prefers_dark(ctx);
+        let os_dark = (self.config.theme == "System").then(|| system_prefers_dark(ctx));
         let theme_changed = self.config.theme != self.last_theme_mode
-            || (self.config.theme == "System" && self.last_os_dark != Some(os_dark));
+            || os_dark.is_some_and(|dark| self.last_os_dark != Some(dark));
         let p = Palette::for_mode(&self.config.theme, ctx);
         if theme_changed {
             self.last_theme_mode = self.config.theme.clone();
-            self.last_os_dark = Some(os_dark);
+            if let Some(dark) = os_dark {
+                self.last_os_dark = Some(dark);
+            }
             apply_visuals(ctx, p);
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(if p.is_dark {
                 SystemTheme::Dark
@@ -3253,7 +3276,7 @@ impl eframe::App for KlickApp {
                 .show(ctx, |ui| {
                     let inner = ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        self.render_mini_hud(ui, p, ctx);
+                        self.render_mini_hud(ui, p, ctx, &snap);
                     });
                     measured_h = (inner.response.rect.height() + 20.0).ceil();
                 });
@@ -3273,11 +3296,11 @@ impl eframe::App for KlickApp {
                                 self.render_header(ui, p, ctx);
                                 ui.add_space(9.0);
                                 self.render_banner(ui, p, ctx);
-                                self.render_telemetry_card(ui, p);
+                                self.render_telemetry_card(ui, p, &snap);
                                 ui.add_space(9.0);
                                 self.render_speed_card(ui, p);
                                 ui.add_space(9.0);
-                                self.render_target_card(ui, p);
+                                self.render_target_card(ui, p, &snap);
                                 ui.add_space(9.0);
                                 self.render_humanizer_card(ui, p);
                                 ui.add_space(10.0);
@@ -3292,10 +3315,11 @@ impl eframe::App for KlickApp {
             self.render_modal(ctx, p);
         }
 
-        // Sync hotkey suspension when typing inside numeric inputs or picking coords
+        // Sync hotkey suspension when typing inside inputs, modals, or picking coords
         let conflict = self.any_field_focused && conflicts_with_numeric_entry(&self.config.hotkey);
-        self.hotkeys
-            .set_suspended(conflict || self.recording_hotkey || self.picker.is_active());
+        self.hotkeys.set_suspended(
+            conflict || self.recording_hotkey || self.picker.is_active() || self.modal.is_some(),
+        );
 
         // Adapt window height only when sections collapse/expand, preserving manual/AltSnap resizes.
         let layout_sig = LayoutSig {
@@ -3364,10 +3388,22 @@ impl eframe::App for KlickApp {
             .flatten()
             .any(|t| Instant::now() < t);
 
-        if busy || self.screenshot_out.is_some() {
+        // Event-driven 0% idle CPU when settled; throttled repaints when active or minimized.
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if self.auto_resize_frames > 0 {
+            ctx.request_repaint();
+        } else if self.screenshot_out.is_some() || self.picker.is_active() {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(350));
+        } else if busy {
+            if minimized {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            } else if self.pending_start_at.is_some() || self.recording_hotkey {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        } else if self.config.theme == "System" && !minimized {
+            ctx.request_repaint_after(Duration::from_millis(2000));
         }
 
         if let Some(out_path) = self.screenshot_out.clone() {
@@ -3423,7 +3459,10 @@ fn fmt_elapsed(secs_total: f64) -> String {
 }
 
 fn decode_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let img = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
+    let img = image::load_from_memory(ICON_PNG)
+        .ok()?
+        .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
     let (w, h) = img.dimensions();
     let color_image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
     Some(ctx.load_texture("klick_logo", color_image, egui::TextureOptions::LINEAR))

@@ -128,7 +128,7 @@ fn windows_prefers_dark() -> Option<bool> {
     let mutex = CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = mutex.lock() {
         if let Some((at, cached)) = *guard {
-            if at.elapsed() < Duration::from_millis(1500) {
+            if at.elapsed() < Duration::from_millis(1800) {
                 return cached;
             }
         }
@@ -178,6 +178,19 @@ fn windows_prefers_dark() -> Option<bool> {
 pub fn install_native_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
+    let remove_font = |fonts: &mut FontDefinitions, name: &str| {
+        fonts.font_data.remove(name);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            if let Some(list) = fonts.families.get_mut(&family) {
+                list.retain(|entry| entry != name);
+            }
+        }
+    };
+
+    // Trim unused emoji fonts to reduce parsed TTF and atlas RAM overhead.
+    remove_font(&mut fonts, "NotoEmoji-Regular");
+    remove_font(&mut fonts, "emoji-icon-font");
+
     let ui_candidates: &[&str] = if cfg!(target_os = "windows") {
         &[
             r"C:\Windows\Fonts\segoeui.ttf",
@@ -216,22 +229,39 @@ pub fn install_native_fonts(ctx: &egui::Context) {
         ]
     };
 
+    let mut has_ui = false;
     if let Some(bytes) = first_existing_font(ui_candidates) {
+        has_ui = true;
         fonts
             .font_data
             .insert("klick_ui".to_owned(), Arc::new(FontData::from_owned(bytes)));
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
             fam.insert(0, "klick_ui".to_owned());
         }
+        remove_font(&mut fonts, "Ubuntu-Light");
     }
 
+    let mut has_mono = false;
     if let Some(bytes) = first_existing_font(mono_candidates) {
+        has_mono = true;
         fonts
             .font_data
             .insert("klick_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
             fam.insert(0, "klick_mono".to_owned());
         }
+        remove_font(&mut fonts, "Hack");
+    }
+
+    if has_ui && has_mono {
+        fonts.families.insert(
+            FontFamily::Proportional,
+            vec!["klick_ui".to_owned(), "klick_mono".to_owned()],
+        );
+        fonts.families.insert(
+            FontFamily::Monospace,
+            vec!["klick_mono".to_owned(), "klick_ui".to_owned()],
+        );
     }
 
     ctx.set_fonts(fonts);
