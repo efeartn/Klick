@@ -12,6 +12,14 @@ pub const SCHEMA_VERSION: u32 = 6;
 pub const PROFILE_NAMES: [&str; 4] = ["Default", "Fast", "Humanized", "Custom"];
 pub const MAX_SEQUENCE_POINTS: usize = 32;
 
+pub fn max_duration_for_unit(unit: &str) -> f64 {
+    match unit {
+        "hr" => 24.0,
+        "min" => 1_440.0,
+        _ => 86_400.0,
+    }
+}
+
 fn default_duration_value() -> f64 {
     60.0
 }
@@ -80,13 +88,14 @@ impl ProfileSettings {
             self.repeat_mode = "infinite".to_string();
         }
         self.repeat_count = self.repeat_count.clamp(1, 10_000_000);
+        if !matches!(self.duration_unit.as_str(), "sec" | "min" | "hr") {
+            self.duration_unit = "sec".to_string();
+        }
         if !self.duration_value.is_finite() || self.duration_value <= 0.0 {
             self.duration_value = 60.0;
         } else {
-            self.duration_value = clamp_f64(self.duration_value, 0.1, 86_400.0);
-        }
-        if !matches!(self.duration_unit.as_str(), "sec" | "min" | "hr") {
-            self.duration_unit = "sec".to_string();
+            self.duration_value =
+                clamp_f64(self.duration_value, 0.1, max_duration_for_unit(&self.duration_unit));
         }
         if !matches!(self.button.as_str(), "left" | "right" | "middle") {
             self.button = "left".to_string();
@@ -555,6 +564,15 @@ mod tests {
         assert_eq!(cfg.settings.hold_min_ms, 80.0);
         assert_eq!(cfg.settings.hold_max_ms, 80.0);
         assert_eq!(cfg.settings.pos_jitter_px, 50);
+
+        let hr_cap = AppConfig::from_json_lenient(&serde_json::json!({
+            "settings": { "duration_value": 100.0, "duration_unit": "hr" }
+        }));
+        assert_eq!(hr_cap.settings.duration_value, 24.0);
+        let min_cap = AppConfig::from_json_lenient(&serde_json::json!({
+            "settings": { "duration_value": 5000.0, "duration_unit": "min" }
+        }));
+        assert_eq!(min_cap.settings.duration_value, 1440.0);
     }
 
     #[test]

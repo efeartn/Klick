@@ -2,6 +2,18 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.3] - 2026-12-10
+
+### Added & Redesigned
+- **Redesigned App Icon (`assets/icon.png`, `assets/icon.ico`, `assets/icon.icns`, `assets/logo.svg`)**: Replaced the app icon across Windows, macOS, Linux, and documentation with a sharper stemmed precision pointer and dual emerald pulse rings in a dark Carbon squircle designed for crisp readability from `16 px` taskbars up to `512 px`.
+
+### Fixed
+- **Unit-Aware Timer Clamping (`src/core/config.rs`, `src/ui/app.rs`)**: Added `max_duration_for_unit` (`24 hr` / `1,440 min` / `86,400 sec`), validated `duration_unit` before clamping `duration_value` on config load, and enforced unit-aware bounds on manual edits, arrow-key stepping, and unit switches so switching units or saving `hr`/`min` values no longer silently truncates above 24 hours.
+- **Mini-HUD CPS Sparkline Sampling (`src/ui/app.rs`)**: Moved the `120 ms` CPS history sampling loop out of `render_telemetry_card` into `KlickApp::update()` so expanding out of Mini-HUD displays the full live CPS waveform recorded during the run.
+
+### Changed & Improved
+- **Tactile Controls & Visual Polish (`src/ui/widgets.rs`, `src/ui/app.rs`, `src/ui/picker.rs`)**: Added `Enter` (commit + blur) and `Escape` (blur) focus release to `number_field`, pressed-state fills (`header_icon_button`, `accent_button`, `warning_button`), subtle `1 px` rim highlight on `accent_button`, unified `render_progress_bar()` with `% complete` / remaining hover tooltips in full and Mini-HUD views, hover highlights on multi-point sequence chips (`×` turns danger red), elevated drop shadows on modals, and a dark contrast halo behind the Coordinate Picker crosshair center dot for visibility over bright windows.
+
 ## [1.2.2] - 2026-12-05
 
 ### Fixed

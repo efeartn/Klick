@@ -133,6 +133,11 @@ impl CoordinatePicker {
                         Stroke::new(1.2_f32, pulse_col),
                     );
                     painter.circle_stroke(local_cur, 11.0, Stroke::new(1.5_f32, emerald));
+                    painter.circle_filled(
+                        local_cur,
+                        3.8,
+                        Color32::from_rgba_unmultiplied(10, 11, 13, 210),
+                    );
                     painter.circle_filled(local_cur, 2.5, Color32::WHITE);
 
                     // Cursor-anchored floating HUD pill (stays on the active monitor)

@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 
 use crate::core::clicker::{ClickEngine, ClickSettings, EngineSnapshot, StopReason};
-use crate::core::config::{AppConfig, MAX_SEQUENCE_POINTS, PROFILE_NAMES};
+use crate::core::config::{max_duration_for_unit, AppConfig, MAX_SEQUENCE_POINTS, PROFILE_NAMES};
 use crate::core::hotkeys::{
     conflicts_with_numeric_entry, display_name as hotkey_display_name, TriggerEvent,
     TriggerListener,
@@ -398,7 +398,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Improved Windows AltSnap resize, snap & elevation handling\n- Lock-free keyboard hook fast-path & sub-second Timer accuracy\n- Responsive compact layout down to 380 px wide".to_string(),
+                    notes: "### Highlights\n- Redesigned precision Klick app icon across Windows, macOS & Linux\n- Unit-aware Timer max clamping & live Mini-HUD CPS sparkline sampling\n- Tactile button press states, Enter/Esc numeric focus & picker contrast halo".to_string(),
                     assets: vec![],
                 },
             }),
@@ -549,7 +549,8 @@ impl KlickApp {
     fn commit_duration(&mut self) {
         if let Some(val) = parse_float(&self.duration_buf) {
             if val > 0.0 {
-                let clamped = (val.clamp(0.1, 86_400.0) * 100.0).round() / 100.0;
+                let max_d = max_duration_for_unit(&self.config.settings.duration_unit);
+                let clamped = (val.clamp(0.1, max_d) * 100.0).round() / 100.0;
                 if (clamped - self.config.settings.duration_value).abs() > 1e-6 {
                     self.config.settings.duration_value = clamped;
                     self.mark_custom();
@@ -1740,40 +1741,12 @@ impl KlickApp {
             });
         });
 
-        let progress_frac = if snap.target > 0 {
-            Some((snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0))
-        } else if snap.target_duration_secs > 0.0 {
-            Some((snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0))
-        } else {
-            None
-        };
-        if let Some(frac) = progress_frac {
-            ui.add_space(4.0);
-            let bar_w = ui.available_width();
-            let (bar_rect, _) =
-                ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(bar_rect, CornerRadius::same(2), p.field);
-            if frac > 0.0 {
-                let mut fill_rect = bar_rect;
-                fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
-                ui.painter()
-                    .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
-            }
-        }
+        render_progress_bar(ui, p, snap, 3.0, 4.0);
     }
 
     fn render_telemetry_card(&mut self, ui: &mut Ui, p: &Palette, snap: &EngineSnapshot) {
         let active = snap.active;
         let arming = self.pending_start_at.is_some();
-
-        if active && self.last_cps_sample.elapsed() >= Duration::from_millis(120) {
-            if self.cps_history.len() >= 36 {
-                self.cps_history.pop_front();
-            }
-            self.cps_history.push_back(snap.cps as f32);
-            self.last_cps_sample = Instant::now();
-        }
 
         card_frame(p, active).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1859,29 +1832,7 @@ impl KlickApp {
                 });
             });
 
-            let progress_frac = if snap.target > 0 {
-                Some((snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0))
-            } else if snap.target_duration_secs > 0.0 {
-                Some(
-                    (snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0),
-                )
-            } else {
-                None
-            };
-            if let Some(frac) = progress_frac {
-                ui.add_space(6.0);
-                let bar_w = ui.available_width();
-                let (bar_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(bar_w, 3.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(bar_rect, CornerRadius::same(2), p.field);
-                if frac > 0.0 {
-                    let mut fill_rect = bar_rect;
-                    fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
-                    ui.painter()
-                        .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
-                }
-            }
+            render_progress_bar(ui, p, snap, 3.0, 6.0);
 
             // 1px hairline divider
             ui.add_space(7.0);
@@ -2142,12 +2093,13 @@ impl KlickApp {
                             self.any_field_focused = true;
                         }
                         if step != 0 {
+                            let max_d = max_duration_for_unit(&self.config.settings.duration_unit);
                             Self::step_float_buf(
                                 &mut self.duration_buf,
                                 self.config.settings.duration_value,
                                 step,
                                 0.1,
-                                86_400.0,
+                                max_d,
                             );
                             self.commit_duration();
                         } else if committed {
@@ -2169,7 +2121,15 @@ impl KlickApp {
                             editable,
                             seg_w,
                         ) {
-                            self.config.settings.duration_unit = d_unit.as_str().to_string();
+                            let u_str = d_unit.as_str();
+                            self.config.settings.duration_unit = u_str.to_string();
+                            let clamped = self
+                                .config
+                                .settings
+                                .duration_value
+                                .clamp(0.1, max_duration_for_unit(u_str));
+                            self.config.settings.duration_value = clamped;
+                            self.duration_buf = fmt_number(clamped);
                             self.mark_custom();
                         }
                     });
@@ -2435,9 +2395,25 @@ impl KlickApp {
                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                                     for (idx, &(px, py)) in pts.iter().enumerate() {
                                         let is_cur = snap.active && snap.current_point_idx == idx;
-                                        let chip_fill = if is_cur { p.accent_soft } else { p.surface };
-                                        let chip_stroke = if is_cur { p.accent } else { p.border_strong };
-                                        Frame::new()
+                                        let chip_id = ui.make_persistent_id(("seq_chip", idx));
+                                        let chip_hov = editable
+                                            && ui
+                                                .ctx()
+                                                .data(|d| d.get_temp::<bool>(chip_id))
+                                                .unwrap_or(false);
+                                        let chip_fill = if is_cur {
+                                            p.accent_soft
+                                        } else if chip_hov {
+                                            p.hover
+                                        } else {
+                                            p.surface
+                                        };
+                                        let chip_stroke = if is_cur || chip_hov {
+                                            p.accent
+                                        } else {
+                                            p.border_strong
+                                        };
+                                        let frame_resp = Frame::new()
                                             .fill(chip_fill)
                                             .stroke(Stroke::new(1.0_f32, chip_stroke))
                                             .corner_radius(CornerRadius::same(6))
@@ -2475,11 +2451,21 @@ impl KlickApp {
                                                 }
 
                                                 if editable {
+                                                    let rm_id =
+                                                        ui.make_persistent_id(("seq_chip_rm", idx));
+                                                    let rm_hov = ui
+                                                        .ctx()
+                                                        .data(|d| d.get_temp::<bool>(rm_id))
+                                                        .unwrap_or(false);
                                                     let rm_resp = ui.add(
                                                         egui::Label::new(
                                                             RichText::new("×")
                                                                 .font(FontId::monospace(11.5))
-                                                                .color(p.text_faint),
+                                                                .color(if rm_hov {
+                                                                    p.danger
+                                                                } else {
+                                                                    p.text_faint
+                                                                }),
                                                         )
                                                         .sense(egui::Sense::click()),
                                                     );
@@ -2488,12 +2474,18 @@ impl KlickApp {
                                                             egui::CursorIcon::PointingHand,
                                                         );
                                                     }
+                                                    ui.ctx().data_mut(|d| {
+                                                        d.insert_temp(rm_id, rm_resp.hovered());
+                                                    });
                                                     if rm_resp.on_hover_text("Remove point").clicked()
                                                     {
                                                         remove_idx = Some(idx);
                                                     }
                                                 }
                                             });
+                                        let is_hov = editable
+                                            && ui.rect_contains_pointer(frame_resp.response.rect);
+                                        ui.ctx().data_mut(|d| d.insert_temp(chip_id, is_hov));
                                     }
                                 });
                             };
@@ -2896,7 +2888,8 @@ impl KlickApp {
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
                     .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(18)),
+                    .inner_margin(Margin::same(18))
+                    .shadow(ctx.style().visuals.window_shadow),
             )
             .show(ctx, |ui| match modal_kind {
                 ModalDialog::UpdatePrompt { release } => {
@@ -3297,6 +3290,13 @@ impl eframe::App for KlickApp {
         }
 
         let snap = self.engine.snapshot();
+        if snap.active && self.last_cps_sample.elapsed() >= Duration::from_millis(120) {
+            if self.cps_history.len() >= 36 {
+                self.cps_history.pop_front();
+            }
+            self.cps_history.push_back(snap.cps as f32);
+            self.last_cps_sample = Instant::now();
+        }
         self.sync_window_title(ctx, &snap);
 
         self.any_field_focused = false;
@@ -3525,6 +3525,49 @@ impl eframe::App for KlickApp {
 
 const fn row_label_w_pad() -> f32 {
     crate::ui::widgets::ROW_LABEL_W + 6.0
+}
+
+fn render_progress_bar(
+    ui: &mut Ui,
+    p: &Palette,
+    snap: &EngineSnapshot,
+    height: f32,
+    space_before: f32,
+) {
+    let (frac, tip) = if snap.target > 0 {
+        let f = (snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0);
+        let pct = (f * 100.0).round() as u32;
+        (
+            Some(f),
+            format!(
+                "{pct}% complete · {} / {} clicks",
+                fmt_with_commas(snap.run_clicks),
+                fmt_with_commas(snap.target)
+            ),
+        )
+    } else if snap.target_duration_secs > 0.0 {
+        let f = (snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0);
+        let pct = (f * 100.0).round() as u32;
+        let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
+        (Some(f), format!("{pct}% complete · {rem:.1} s remaining"))
+    } else {
+        (None, String::new())
+    };
+    if let Some(frac) = frac {
+        ui.add_space(space_before);
+        let bar_w = ui.available_width();
+        let (bar_rect, bar_resp) =
+            ui.allocate_exact_size(Vec2::new(bar_w, height), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, CornerRadius::same(2), p.field);
+        if frac > 0.0 {
+            let mut fill_rect = bar_rect;
+            fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
+            ui.painter()
+                .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
+        }
+        bar_resp.on_hover_text(tip);
+    }
 }
 
 fn fmt_elapsed(secs_total: f64) -> String {

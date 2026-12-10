@@ -250,9 +250,18 @@ pub fn number_field(
                         if r.changed() && !allow_fn(text) {
                             *text = prev.split_off(0);
                         }
-                        if r.lost_focus()
-                            || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
+                        let (enter_pressed, esc_pressed) = ui.input(|i| {
+                            (
+                                i.key_pressed(egui::Key::Enter),
+                                i.key_pressed(egui::Key::Escape),
+                            )
+                        });
+                        if r.has_focus() && enter_pressed {
+                            committed = true;
+                            r.surrender_focus();
+                        } else if r.has_focus() && esc_pressed {
+                            r.surrender_focus();
+                        } else if r.lost_focus() {
                             committed = true;
                         }
                         inner_resp = Some(r);
@@ -323,6 +332,8 @@ pub fn header_icon_button(
     if ui.is_rect_visible(rect) {
         let fill = if active {
             p.accent_soft
+        } else if resp.is_pointer_button_down_on() {
+            p.seg_selected
         } else if resp.hovered() {
             p.hover
         } else {
@@ -371,6 +382,14 @@ pub fn compact_icon_button(
     resp.on_hover_text(tooltip)
 }
 
+fn darken_color(c: Color32, amt: u8) -> Color32 {
+    Color32::from_rgb(
+        c.r().saturating_sub(amt),
+        c.g().saturating_sub(amt),
+        c.b().saturating_sub(amt),
+    )
+}
+
 pub fn accent_button(
     ui: &mut Ui,
     p: &Palette,
@@ -387,9 +406,20 @@ pub fn accent_button(
     if ui.is_rect_visible(rect) {
         let base = if danger { p.danger } else { p.accent };
         let hov = if danger { p.danger_hover } else { p.accent_hover };
-        let fill = if resp.hovered() { hov } else { base };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius), fill);
+        let fill = if resp.is_pointer_button_down_on() {
+            darken_color(base, 18)
+        } else if resp.hovered() {
+            hov
+        } else {
+            base
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(radius),
+            fill,
+            Stroke::new(1.0_f32, Color32::from_white_alpha(28)),
+            StrokeKind::Inside,
+        );
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -419,7 +449,13 @@ pub fn warning_button(
             p.warning.g().saturating_add(14),
             p.warning.b().saturating_add(14),
         );
-        let fill = if resp.hovered() { hov } else { p.warning };
+        let fill = if resp.is_pointer_button_down_on() {
+            darken_color(p.warning, 18)
+        } else if resp.hovered() {
+            hov
+        } else {
+            p.warning
+        };
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius), fill);
         ui.painter().text(
