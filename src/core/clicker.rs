@@ -392,6 +392,8 @@ impl ClickEngine {
         let mut last_jitter_pos: Option<(i32, i32)> = None;
         let mut rel_offset: (i32, i32) = (0, 0);
         let mut next_deadline = Instant::now();
+        let mut last_corner_check: Option<Instant> = None;
+        const CORNER_CHECK_INTERVAL: Duration = Duration::from_millis(20);
         let mut reason = StopReason::Stopped;
 
         while !stop.is_set() {
@@ -399,9 +401,18 @@ impl ClickEngine {
                 reason = StopReason::Completed;
                 break;
             }
-            if check_corner && self.in_corner(virtual_origin) {
-                reason = StopReason::Failsafe;
-                break;
+            let mut cached_pos: Option<(i32, i32)> = None;
+            if check_corner
+                && last_corner_check.is_none_or(|t| t.elapsed() >= CORNER_CHECK_INTERVAL)
+            {
+                last_corner_check = Some(Instant::now());
+                cached_pos = self.backend.position();
+                if cached_pos.is_some_and(|(x, y)| {
+                    is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin)
+                }) {
+                    reason = StopReason::Failsafe;
+                    break;
+                }
             }
 
             if !s.sequence_points.is_empty() {
@@ -422,7 +433,7 @@ impl ClickEngine {
                 };
                 self.backend.move_to(x, y);
             } else if s.humanize && s.position_jitter_px > 0 {
-                if let Some(cur) = self.backend.position() {
+                if let Some(cur) = cached_pos.or_else(|| self.backend.position()) {
                     if jitter_anchor.is_none() || Some(cur) != last_jitter_pos {
                         jitter_anchor = Some(cur);
                     }
@@ -555,12 +566,6 @@ impl ClickEngine {
             }
         }
         t.timestamps.push_back(now);
-    }
-
-    fn in_corner(&self, virtual_origin: Option<(i32, i32)>) -> bool {
-        self.backend
-            .position()
-            .is_some_and(|(x, y)| is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin))
     }
 }
 

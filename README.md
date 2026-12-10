@@ -54,7 +54,7 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
 
 ---
 
-## Pure Native Performance (`v1.2.3`)
+## Pure Native Performance (`v1.2.4`)
 
 Standalone native desktop auto-clicker designed for instant startup, event-driven zero-wakeup idle CPU, minimal memory footprint, and deterministic click timing across Windows, macOS, and Linux:
 
@@ -156,7 +156,7 @@ cargo run --release -- --smoke-test
 Klick/
 ├── src/
 │   ├── main.rs                 # Entrypoint, CLI (--version / --smoke-test / --profile), eframe setup
-│   ├── meta.rs                 # App name, version (1.2.3), embedded icon
+│   ├── meta.rs                 # App name, version (1.2.4), embedded icon
 │   ├── core/
 │   │   ├── clicker.rs          # Lock-free telemetry, Humanizer worker, corner failsafe
 │   │   ├── config.rs           # Schema-validated persistent config & profile presets

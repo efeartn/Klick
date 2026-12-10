@@ -14,6 +14,13 @@ pub const WINDOW_WIDTH: f32 = 476.0;
 pub const CONTROL_H: f32 = 30.0;
 pub const ROW_LABEL_W: f32 = 72.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldAction {
+    None,
+    Commit,
+    Revert,
+}
+
 pub fn card_frame(p: &Palette, highlight: bool) -> Frame {
     Frame::new()
         .fill(p.surface)
@@ -89,11 +96,15 @@ pub fn segmented_control<T: Copy + PartialEq>(
             );
             let selected = *val == *current;
             let fill = if selected {
-                if resp.hovered() && enabled {
+                if resp.is_pointer_button_down_on() && enabled {
+                    darken_color(p.seg_selected, 8)
+                } else if resp.hovered() && enabled {
                     p.seg_selected_hover
                 } else {
                     p.seg_selected
                 }
+            } else if resp.is_pointer_button_down_on() && enabled {
+                darken_color(p.hover, 8)
             } else if resp.hovered() && enabled {
                 p.hover
             } else {
@@ -101,8 +112,8 @@ pub fn segmented_control<T: Copy + PartialEq>(
             };
 
             if fill != Color32::TRANSPARENT {
-                let seg_stroke = if selected && !p.is_dark {
-                    Stroke::new(1.0_f32, p.border)
+                let seg_stroke = if selected {
+                    Stroke::new(1.0_f32, if p.is_dark { p.border_strong } else { p.border })
                 } else {
                     Stroke::NONE
                 };
@@ -160,19 +171,39 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, checked: &mut bool, enabled: bool
     }
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(resp.id, *checked);
-        let track_color = if !enabled {
+        let mut track_color = if !enabled {
             p.field_disabled
-        } else if *checked {
-            p.accent
         } else {
-            p.switch_track
+            let off = p.switch_track;
+            let on = p.accent;
+            Color32::from_rgb(
+                egui::lerp(off.r() as f32..=on.r() as f32, how_on).round() as u8,
+                egui::lerp(off.g() as f32..=on.g() as f32, how_on).round() as u8,
+                egui::lerp(off.b() as f32..=on.b() as f32, how_on).round() as u8,
+            )
         };
+        if enabled && resp.hovered() {
+            track_color = Color32::from_rgb(
+                track_color.r().saturating_add(12),
+                track_color.g().saturating_add(12),
+                track_color.b().saturating_add(12),
+            );
+        }
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(10), track_color);
         let radius = rect.height() * 0.5 - 2.5;
         let thumb_x = egui::lerp((rect.min.x + radius + 2.5)..=(rect.max.x - radius - 2.5), how_on);
+        let thumb_pos = egui::pos2(thumb_x, rect.center().y);
         let thumb_color = if enabled { p.switch_thumb } else { p.text_faint };
-        painter.circle_filled(egui::pos2(thumb_x, rect.center().y), radius, thumb_color);
+        painter.circle_filled(thumb_pos, radius, thumb_color);
+        painter.circle_stroke(
+            thumb_pos,
+            radius,
+            Stroke::new(
+                1.0_f32,
+                Color32::from_black_alpha(if p.is_dark { 70 } else { 40 }),
+            ),
+        );
     }
     toggled
 }
@@ -187,8 +218,8 @@ pub fn number_field(
     allow_fn: fn(&str) -> bool,
     enabled: bool,
     error_until: Option<Instant>,
-) -> (egui::Response, bool, i32) {
-    let mut prev = text.clone();
+) -> (egui::Response, FieldAction, i32) {
+    let mut prev = if enabled { text.clone() } else { String::new() };
     let is_err = error_until.is_some_and(|t| Instant::now() < t);
 
     let frame_bg = if enabled { p.field } else { p.field_disabled };
@@ -200,7 +231,7 @@ pub fn number_field(
         p.border
     };
 
-    let mut committed = false;
+    let mut action = FieldAction::None;
     let mut arrow_step = 0i32;
     let resp = ui
         .allocate_ui_with_layout(
@@ -223,6 +254,10 @@ pub fn number_field(
                             .interactive(enabled)
                             .desired_width(width - 14.0);
                         let r = ui.add(edit);
+                        let esc_id = r.id.with("esc_revert");
+                        if r.changed() && !allow_fn(text) {
+                            *text = prev.split_off(0);
+                        }
                         if r.has_focus() && enabled {
                             if !is_err {
                                 ui.painter().rect_stroke(
@@ -232,11 +267,13 @@ pub fn number_field(
                                     StrokeKind::Inside,
                                 );
                             }
-                            let (up, down, shift) = ui.input(|i| {
+                            let (up, down, shift, enter_pressed, esc_pressed) = ui.input(|i| {
                                 (
                                     i.key_pressed(egui::Key::ArrowUp),
                                     i.key_pressed(egui::Key::ArrowDown),
                                     i.modifiers.shift,
+                                    i.key_pressed(egui::Key::Enter),
+                                    i.key_pressed(egui::Key::Escape),
                                 )
                             });
                             let mult = if shift { 10 } else { 1 };
@@ -246,23 +283,26 @@ pub fn number_field(
                             if down {
                                 arrow_step -= mult;
                             }
-                        }
-                        if r.changed() && !allow_fn(text) {
-                            *text = prev.split_off(0);
-                        }
-                        let (enter_pressed, esc_pressed) = ui.input(|i| {
-                            (
-                                i.key_pressed(egui::Key::Enter),
-                                i.key_pressed(egui::Key::Escape),
-                            )
-                        });
-                        if r.has_focus() && enter_pressed {
-                            committed = true;
-                            r.surrender_focus();
-                        } else if r.has_focus() && esc_pressed {
-                            r.surrender_focus();
+                            if esc_pressed {
+                                action = FieldAction::Revert;
+                                ui.ctx().data_mut(|d| d.insert_temp(esc_id, true));
+                                r.surrender_focus();
+                            } else if enter_pressed {
+                                action = FieldAction::Commit;
+                                ui.ctx().data_mut(|d| d.insert_temp(esc_id, false));
+                                r.surrender_focus();
+                            }
                         } else if r.lost_focus() {
-                            committed = true;
+                            let was_esc = ui
+                                .ctx()
+                                .data_mut(|d| {
+                                    let flag = d.get_temp::<bool>(esc_id).unwrap_or(false);
+                                    d.remove::<bool>(esc_id);
+                                    flag
+                                });
+                            if !was_esc {
+                                action = FieldAction::Commit;
+                            }
                         }
                         inner_resp = Some(r);
                     });
@@ -271,7 +311,7 @@ pub fn number_field(
         )
         .inner;
 
-    (resp, committed, arrow_step)
+    (resp, action, arrow_step)
 }
 
 pub fn ghost_button(
@@ -490,6 +530,8 @@ pub fn keycap_button(
             p.accent_soft
         } else if !enabled {
             p.field_disabled
+        } else if resp.is_pointer_button_down_on() {
+            darken_color(p.seg_selected, 6)
         } else if resp.hovered() {
             p.seg_selected
         } else {
@@ -509,6 +551,22 @@ pub fn keycap_button(
             Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
         );
+        if recording {
+            let phase = (ui.input(|i| i.time) * 4.0).sin() as f32 * 0.5 + 0.5;
+            let halo_alpha = (60.0 + phase * 110.0).round() as u8;
+            let halo = Color32::from_rgba_unmultiplied(
+                p.warning.r(),
+                p.warning.g(),
+                p.warning.b(),
+                halo_alpha,
+            );
+            ui.painter().rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(8),
+                Stroke::new(1.2_f32, halo),
+                StrokeKind::Outside,
+            );
+        }
         // Subtle tactile bottom keycap edge
         if !recording && enabled {
             let y = rect.max.y - 1.5;
@@ -646,10 +704,11 @@ pub fn cps_sparkline(
                 mesh.add_triangle(base, base + 1, base + 2);
                 mesh.add_triangle(base, base + 2, base + 3);
             }
+            let last_pt = pts.last().copied();
             painter.add(Shape::mesh(mesh));
-            painter.add(Shape::line(pts.clone(), Stroke::new(1.5_f32, line_col)));
+            painter.add(Shape::line(pts, Stroke::new(1.5_f32, line_col)));
             if active {
-                if let Some(&last) = pts.last() {
+                if let Some(last) = last_pt {
                     painter.circle_filled(last, 2.2, p.success);
                 }
             }
@@ -661,25 +720,27 @@ pub fn cps_sparkline(
             );
         }
     }
-    let mut peak = 0.0_f32;
-    let mut sum = 0.0_f32;
-    let mut non_zero_cnt = 0usize;
-    for &v in samples {
-        if v > 0.0 {
-            peak = peak.max(v);
-            sum += v;
-            non_zero_cnt += 1;
+    if resp.hovered() {
+        let mut peak = 0.0_f32;
+        let mut sum = 0.0_f32;
+        let mut non_zero_cnt = 0usize;
+        for &v in samples {
+            if v > 0.0 {
+                peak = peak.max(v);
+                sum += v;
+                non_zero_cnt += 1;
+            }
         }
+        let tip = if peak > 0.0 && non_zero_cnt > 0 {
+            let avg = sum / non_zero_cnt as f32;
+            format!(
+                "Live CPS trend  ·  Peak: {}  ·  Avg: {}",
+                fmt_with_commas(peak.round() as u64),
+                fmt_with_commas(avg.round() as u64),
+            )
+        } else {
+            "Live CPS trend".to_string()
+        };
+        resp.on_hover_text(tip);
     }
-    let tip = if peak > 0.0 && non_zero_cnt > 0 {
-        let avg = sum / non_zero_cnt as f32;
-        format!(
-            "Live CPS trend  ·  Peak: {}  ·  Avg: {}",
-            fmt_with_commas(peak.round() as u64),
-            fmt_with_commas(avg.round() as u64),
-        )
-    } else {
-        "Live CPS trend".to_string()
-    };
-    resp.on_hover_text(tip);
 }

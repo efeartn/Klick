@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea, Stroke,
-    SystemTheme, TextureHandle, Ui, Vec2, ViewportCommand,
+    self, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Margin, RichText, ScrollArea,
+    Sense, Stroke, SystemTheme, TextureHandle, Ui, Vec2, ViewportCommand,
 };
 
 use crate::core::clicker::{ClickEngine, ClickSettings, EngineSnapshot, StopReason};
@@ -26,15 +27,15 @@ use crate::core::validation::{
     allow_float, allow_int, allow_uint, effective_rate_hint_ex, fmt_number, fmt_with_commas,
     parse_float, parse_int, sanitize_speed, to_interval_ms,
 };
-use crate::meta::{APP_EXE, APP_NAME, ICON_PNG, SETUP_EXE, VERSION};
+use crate::meta::{APP_EXE, APP_NAME, SETUP_EXE, VERSION, VERSION_TAG};
 use crate::ui::icons::HeaderIconKind;
 use crate::ui::picker::{CoordinatePicker, PickerOutcome};
 use crate::ui::theme::{apply_visuals, install_native_fonts, system_prefers_dark, Palette};
 use crate::ui::widgets::{
     accent_button, card_frame, compact_icon_button, cps_sparkline, ghost_button,
     header_icon_button, keycap_button, number_field, row_label, section_title,
-    segmented_control, status_pill, toggle_switch, warning_button, StatusPillState, CONTROL_H,
-    WINDOW_WIDTH,
+    segmented_control, status_pill, toggle_switch, warning_button, FieldAction, StatusPillState,
+    CONTROL_H, WINDOW_WIDTH,
 };
 
 const STARTUP_UPDATE_DELAY_MS: u64 = 600;
@@ -208,9 +209,20 @@ struct BannerState {
 }
 
 enum ModalDialog {
-    UpdatePrompt { release: ReleaseInfo },
-    SetupPrompt { create_desktop_shortcut: bool, has_local: bool, portable_ok: bool },
-    ProfileIO { json_buf: String, copied_until: Option<Instant>, error: Option<String> },
+    UpdatePrompt {
+        release: ReleaseInfo,
+        formatted_notes: String,
+    },
+    SetupPrompt {
+        create_desktop_shortcut: bool,
+        has_local: bool,
+        portable_ok: bool,
+    },
+    ProfileIO {
+        json_buf: String,
+        copied_until: Option<Instant>,
+        error: Option<String>,
+    },
 }
 
 pub struct StartupOptions {
@@ -218,6 +230,20 @@ pub struct StartupOptions {
     pub preview_dialog: Option<String>,
     pub screenshot_out: Option<PathBuf>,
     pub profile: Option<String>,
+    pub logo_image: Option<egui::ColorImage>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy)]
+struct ModifierResizeState {
+    hwnd: isize,
+    start_cursor: (i32, i32),
+    start_rect: (i32, i32, i32, i32),
+    edge_x: i8,
+    edge_y: i8,
+    min_outer: (i32, i32),
+    work_area: Option<(i32, i32, i32, i32)>,
+    last_rect: (i32, i32, i32, i32),
 }
 
 pub struct KlickApp {
@@ -256,6 +282,13 @@ pub struct KlickApp {
     last_cps_sample: Instant,
     recording_hotkey: bool,
     any_field_focused: bool,
+    cached_hotkey_label: String,
+    hotkey_conflicts_numeric: bool,
+    last_hotkeys_suspended: bool,
+    #[cfg(target_os = "windows")]
+    modifier_resize: Option<ModifierResizeState>,
+    #[cfg(target_os = "windows")]
+    last_mod_lmb_at: Option<Instant>,
     mini_hud: bool,
     saved_full_size: Vec2,
     saved_user_resized: bool,
@@ -345,7 +378,9 @@ impl KlickApp {
                 .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
 
-        let logo_texture = decode_logo_texture(&cc.egui_ctx);
+        let logo_texture = opts
+            .logo_image
+            .map(|img| cc.egui_ctx.load_texture("klick_logo", img, egui::TextureOptions::LINEAR));
         let (events_tx, events_rx) = mpsc::channel();
 
         let backend: Arc<dyn InputBackend> = Arc::from(create_native_backend());
@@ -392,16 +427,21 @@ impl KlickApp {
                 has_local: false,
                 portable_ok: false,
             }),
-            Some("update") => Some(ModalDialog::UpdatePrompt {
-                release: ReleaseInfo {
+            Some("update") => {
+                let release = ReleaseInfo {
                     tag: format!("v{VERSION}"),
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Redesigned precision Klick app icon across Windows, macOS & Linux\n- Unit-aware Timer max clamping & live Mini-HUD CPS sparkline sampling\n- Tactile button press states, Enter/Esc numeric focus & picker contrast halo".to_string(),
+                    notes: "### Highlights\n- Restored the classic high-contrast Klick cursor icon\n- Fixed Windows AltSnap / Win+Alt drag-move & 9-zone resize support\n- Faster startup, lower CPU usage, Escape revert & UI polish".to_string(),
                     assets: vec![],
-                },
-            }),
+                };
+                let formatted_notes = updater::format_release_notes(&release.notes);
+                Some(ModalDialog::UpdatePrompt {
+                    release,
+                    formatted_notes,
+                })
+            }
             Some("profile") => Some(ModalDialog::ProfileIO {
                 json_buf: config.export_profile_json().unwrap_or_default(),
                 copied_until: None,
@@ -428,6 +468,8 @@ impl KlickApp {
             None
         };
 
+        let cached_hotkey_label = hotkey_display_name(&config.hotkey);
+        let hotkey_conflicts_numeric = conflicts_with_numeric_entry(&config.hotkey);
         let s = &config.settings;
         Self {
             speed_buf: fmt_number(s.speed_value),
@@ -461,6 +503,13 @@ impl KlickApp {
             last_cps_sample: Instant::now(),
             recording_hotkey: false,
             any_field_focused: false,
+            cached_hotkey_label,
+            hotkey_conflicts_numeric,
+            last_hotkeys_suspended: false,
+            #[cfg(target_os = "windows")]
+            modifier_resize: None,
+            #[cfg(target_os = "windows")]
+            last_mod_lmb_at: None,
             mini_hud,
             saved_full_size: Vec2::new(WINDOW_WIDTH, 560.0),
             saved_user_resized: false,
@@ -496,6 +545,11 @@ impl KlickApp {
         }
     }
 
+    fn refresh_hotkey_cache(&mut self) {
+        self.cached_hotkey_label = hotkey_display_name(&self.config.hotkey);
+        self.hotkey_conflicts_numeric = conflicts_with_numeric_entry(&self.config.hotkey);
+    }
+
     fn sync_buffers_from_config(&mut self) {
         let s = &self.config.settings;
         self.speed_buf = fmt_number(s.speed_value);
@@ -507,6 +561,11 @@ impl KlickApp {
         self.pos_jitter_buf = s.pos_jitter_px.to_string();
         self.hold_min_buf = fmt_number(s.hold_min_ms);
         self.hold_max_buf = fmt_number(s.hold_max_ms);
+        self.speed_err = None;
+        self.repeat_err = None;
+        self.duration_err = None;
+        self.coords_err = None;
+        self.human_err = None;
     }
 
     fn commit_all_fields(&mut self) {
@@ -787,6 +846,9 @@ impl KlickApp {
     }
 
     fn sync_window_title(&mut self, ctx: &egui::Context, snap: &EngineSnapshot) {
+        if !snap.active && self.pending_start_at.is_none() && self.last_window_title == APP_NAME {
+            return;
+        }
         let next = if snap.active {
             if self.last_title_update.elapsed() < Duration::from_millis(400)
                 && self.last_window_title.contains("Running")
@@ -870,6 +932,7 @@ impl KlickApp {
                         self.recording_hotkey = false;
                         self.hotkeys.set_recording(false);
                         self.config.hotkey = binding;
+                        self.refresh_hotkey_cache();
                         if !self.preview_mode {
                             let _ = self.config.save();
                         }
@@ -909,7 +972,11 @@ impl KlickApp {
                         } else {
                             self.cancel_hotkey_recording();
                             self.banner = None;
-                            self.modal = Some(ModalDialog::UpdatePrompt { release });
+                            let formatted_notes = updater::format_release_notes(&release.notes);
+                            self.modal = Some(ModalDialog::UpdatePrompt {
+                                release,
+                                formatted_notes,
+                            });
                         }
                     } else {
                         self.update_release = None;
@@ -1079,7 +1146,6 @@ impl KlickApp {
                 });
             }
         }
-        ctx.input(|_| {});
     }
 
     fn check_for_updates(&mut self, manual: bool, ctx: &egui::Context) {
@@ -1416,11 +1482,13 @@ impl KlickApp {
             );
             if ctx.screen_rect().width() >= 415.0 {
                 ui.label(
-                    RichText::new(format!("v{VERSION}"))
+                    RichText::new(VERSION_TAG)
                         .font(FontId::monospace(11.0))
                         .color(p.text_faint),
                 )
-                .on_hover_text(format!("{APP_NAME} v{VERSION}"));
+                .on_hover_ui(|ui| {
+                    ui.label(format!("{APP_NAME} {VERSION_TAG}"));
+                });
             }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1454,11 +1522,11 @@ impl KlickApp {
                     .update_release
                     .as_ref()
                     .is_some_and(|r| updater::is_newer(r.version, None));
-                let upd_tip = match &self.update_release {
+                let upd_tip: Cow<'static, str> = match &self.update_release {
                     Some(r) if updater::is_newer(r.version, None) => {
-                        format!("Update available: v{}", r.version_text())
+                        Cow::Owned(format!("Update available: v{}", r.version_text()))
                     }
-                    _ => "Check for updates".to_string(),
+                    _ => Cow::Borrowed("Check for updates"),
                 };
                 if header_icon_button(
                     ui,
@@ -1466,7 +1534,7 @@ impl KlickApp {
                     HeaderIconKind::Update,
                     false,
                     has_newer.then_some(p.accent),
-                    &upd_tip,
+                    upd_tip.as_ref(),
                 )
                 .clicked()
                 {
@@ -1512,13 +1580,12 @@ impl KlickApp {
                     }
                 }
 
-                let theme_kind = match self.config.theme.as_str() {
-                    "Light" => HeaderIconKind::ThemeLight,
-                    "Dark" => HeaderIconKind::ThemeDark,
-                    _ => HeaderIconKind::ThemeSystem,
+                let (theme_kind, theme_tip) = match self.config.theme.as_str() {
+                    "Light" => (HeaderIconKind::ThemeLight, "Theme: Light (click to cycle)"),
+                    "Dark" => (HeaderIconKind::ThemeDark, "Theme: Dark (click to cycle)"),
+                    _ => (HeaderIconKind::ThemeSystem, "Theme: System (click to cycle)"),
                 };
-                let theme_tip = format!("Theme: {} (click to cycle)", self.config.theme);
-                if header_icon_button(ui, p, theme_kind, false, None, &theme_tip).clicked() {
+                if header_icon_button(ui, p, theme_kind, false, None, theme_tip).clicked() {
                     self.config.theme = match self.config.theme.as_str() {
                         "System" => "Dark",
                         "Dark" => "Light",
@@ -1565,76 +1632,82 @@ impl KlickApp {
     }
 
     fn render_banner(&mut self, ui: &mut Ui, p: &Palette, ctx: &egui::Context) {
-        let Some(b) = self.banner.as_ref() else {
-            return;
-        };
-        let border_col = match b.tone {
-            BannerTone::Accent => p.accent,
-            BannerTone::Danger => p.danger,
-            BannerTone::Neutral => p.border_strong,
-        };
-        let actions = b.actions.clone();
-        let title = b.title.clone();
-        let detail = b.detail.clone();
-        let progress = b.progress;
         let mut clicked_action: Option<BannerAction> = None;
+        {
+            let Some(b) = self.banner.as_ref() else {
+                return;
+            };
+            let border_col = match b.tone {
+                BannerTone::Accent => p.accent,
+                BannerTone::Danger => p.danger,
+                BannerTone::Neutral => p.border_strong,
+            };
 
-        Frame::new()
-            .fill(p.surface)
-            .stroke(Stroke::new(1.0_f32, border_col))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(title)
-                        .font(FontId::proportional(12.5))
-                        .strong()
-                        .color(p.text),
-                );
-                if !detail.is_empty() {
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.0_f32, border_col))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new(detail)
-                            .font(FontId::proportional(11.5))
-                            .color(p.text_muted),
+                        RichText::new(&b.title)
+                            .font(FontId::proportional(12.5))
+                            .strong()
+                            .color(p.text),
                     );
-                }
-                if let Some(frac) = progress {
-                    ui.add_space(4.0);
-                    let bar_w = ui.available_width();
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(bar_w, 5.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(bar_rect, CornerRadius::same(3), p.field);
-                    if frac > 0.0 {
-                        let mut fill_rect = bar_rect;
-                        fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
-                        ui.painter()
-                            .rect_filled(fill_rect, CornerRadius::same(3), p.accent);
+                    if !b.detail.is_empty() {
+                        ui.label(
+                            RichText::new(&b.detail)
+                                .font(FontId::proportional(11.5))
+                                .color(p.text_muted),
+                        );
                     }
-                }
-                if !actions.is_empty() {
-                    ui.add_space(6.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 26.0),
-                        egui::Layout::right_to_left(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for (label, act, primary) in actions.into_iter().rev() {
-                                let w = (label.len() as f32 * 7.2 + 24.0).max(66.0);
-                                let r = if primary {
-                                    accent_button(ui, p, label, Vec2::new(w, 26.0), false, 11.5, 6)
-                                } else {
-                                    ghost_button(ui, p, label, Vec2::new(w, 26.0), true)
-                                };
-                                if r.clicked() {
-                                    clicked_action = Some(act);
+                    if let Some(frac) = b.progress {
+                        ui.add_space(4.0);
+                        let bar_w = ui.available_width();
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(bar_w, 5.0), egui::Sense::hover());
+                        ui.painter()
+                            .rect_filled(bar_rect, CornerRadius::same(3), p.field);
+                        if frac > 0.0 {
+                            let mut fill_rect = bar_rect;
+                            fill_rect.max.x = bar_rect.min.x + bar_rect.width() * frac;
+                            ui.painter()
+                                .rect_filled(fill_rect, CornerRadius::same(3), p.accent);
+                        }
+                    }
+                    if !b.actions.is_empty() {
+                        ui.add_space(6.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 26.0),
+                            egui::Layout::right_to_left(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for &(label, act, primary) in b.actions.iter().rev() {
+                                    let w = (label.len() as f32 * 7.2 + 24.0).max(66.0);
+                                    let r = if primary {
+                                        accent_button(
+                                            ui,
+                                            p,
+                                            label,
+                                            Vec2::new(w, 26.0),
+                                            false,
+                                            11.5,
+                                            6,
+                                        )
+                                    } else {
+                                        ghost_button(ui, p, label, Vec2::new(w, 26.0), true)
+                                    };
+                                    if r.clicked() {
+                                        clicked_action = Some(act);
+                                    }
                                 }
-                            }
-                        },
-                    );
-                }
-            });
+                            },
+                        );
+                    }
+                });
+        }
 
         if let Some(act) = clicked_action {
             self.handle_banner_action(act, ctx);
@@ -1657,36 +1730,42 @@ impl KlickApp {
             if let Some(tex) = &self.logo_texture {
                 ui.image((tex.id(), Vec2::splat(20.0)));
             }
-            let hk_name = hotkey_display_name(&self.config.hotkey);
-            let hud_tip = format!(
-                "Total: {} clicks · Elapsed: {} · Hotkey: {hk_name}",
-                fmt_with_commas(snap.total),
-                fmt_elapsed(snap.elapsed_secs),
-            );
+            let seq_len = self.config.settings.points.len();
             let sub = if snap.target > 0 {
                 format!("{}/{}", fmt_with_commas(snap.run_clicks), fmt_with_commas(snap.target))
             } else if snap.target_duration_secs > 0.0 {
                 let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
                 format!("{rem:.1}s")
+            } else if snap.active && self.config.settings.position_mode == "fixed" && seq_len >= 2 {
+                let pt_no = (snap.current_point_idx + 1).min(seq_len);
+                format!("#{pt_no}/{seq_len}")
             } else {
                 "CPS".to_string()
             };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    RichText::new(fmt_with_commas(snap.cps as u64))
-                        .font(FontId::monospace(20.0))
-                        .strong()
-                        .color(if active { p.accent } else { p.text }),
-                );
-                ui.label(
-                    RichText::new(sub)
-                        .font(FontId::monospace(11.0))
-                        .color(p.text_muted),
-                );
-            })
-            .response
-            .on_hover_text(hud_tip);
+            let hud_resp = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        RichText::new(fmt_with_commas(snap.cps as u64))
+                            .font(FontId::monospace(20.0))
+                            .strong()
+                            .color(if active { p.accent } else { p.text }),
+                    );
+                    ui.label(
+                        RichText::new(sub)
+                            .font(FontId::monospace(11.0))
+                            .color(p.text_muted),
+                    );
+                })
+                .response;
+            if hud_resp.hovered() {
+                let hk_name = &self.cached_hotkey_label;
+                hud_resp.on_hover_text(format!(
+                    "Total: {} clicks · Elapsed: {} · Hotkey: {hk_name}",
+                    fmt_with_commas(snap.total),
+                    fmt_elapsed(snap.elapsed_secs),
+                ));
+            }
 
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1919,7 +1998,7 @@ impl KlickApp {
                     "Interval"
                 };
                 row_label(ui, p, row_lbl, editable);
-                let (resp, committed, step) = number_field(
+                let (resp, action, step) = number_field(
                     ui,
                     p,
                     "speed_val",
@@ -1932,6 +2011,9 @@ impl KlickApp {
                 if resp.has_focus() {
                     self.any_field_focused = true;
                 }
+                if editable && resp.hovered() {
+                    resp.on_hover_text("Use Up/Down arrows (Shift x10) · Enter to apply · Esc to revert");
+                }
                 if step != 0 {
                     Self::step_float_buf(
                         &mut self.speed_buf,
@@ -1941,8 +2023,15 @@ impl KlickApp {
                         3_600_000.0,
                     );
                     self.commit_speed();
-                } else if committed {
-                    self.commit_speed();
+                } else {
+                    match action {
+                        FieldAction::Commit => self.commit_speed(),
+                        FieldAction::Revert => {
+                            self.speed_err = None;
+                            self.speed_buf = fmt_number(self.config.settings.speed_value);
+                        }
+                        FieldAction::None => {}
+                    }
                 }
 
                 let mut unit = SpeedUnit::from_cfg(&self.config.settings.speed_unit);
@@ -2037,7 +2126,7 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Count", editable);
-                        let (resp, committed, step) = number_field(
+                        let (resp, action, step) = number_field(
                             ui,
                             p,
                             "repeat_cnt",
@@ -2059,8 +2148,15 @@ impl KlickApp {
                                 10_000_000,
                             );
                             self.commit_repeat();
-                        } else if committed {
-                            self.commit_repeat();
+                        } else {
+                            match action {
+                                FieldAction::Commit => self.commit_repeat(),
+                                FieldAction::Revert => {
+                                    self.repeat_err = None;
+                                    self.repeat_buf = self.config.settings.repeat_count.to_string();
+                                }
+                                FieldAction::None => {}
+                            }
                         }
                         let unit_lbl = if self.config.settings.click_type == "double" {
                             "2x clicks"
@@ -2079,7 +2175,7 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Duration", editable);
-                        let (resp, committed, step) = number_field(
+                        let (resp, action, step) = number_field(
                             ui,
                             p,
                             "duration_val",
@@ -2102,8 +2198,16 @@ impl KlickApp {
                                 max_d,
                             );
                             self.commit_duration();
-                        } else if committed {
-                            self.commit_duration();
+                        } else {
+                            match action {
+                                FieldAction::Commit => self.commit_duration(),
+                                FieldAction::Revert => {
+                                    self.duration_err = None;
+                                    self.duration_buf =
+                                        fmt_number(self.config.settings.duration_value);
+                                }
+                                FieldAction::None => {}
+                            }
                         }
 
                         let mut d_unit = DurationUnit::from_cfg(&self.config.settings.duration_unit);
@@ -2122,12 +2226,13 @@ impl KlickApp {
                             seg_w,
                         ) {
                             let u_str = d_unit.as_str();
+                            let typed = parse_float(&self.duration_buf)
+                                .filter(|&v| v > 0.0)
+                                .unwrap_or(self.config.settings.duration_value);
                             self.config.settings.duration_unit = u_str.to_string();
-                            let clamped = self
-                                .config
-                                .settings
-                                .duration_value
-                                .clamp(0.1, max_duration_for_unit(u_str));
+                            let clamped =
+                                (typed.clamp(0.1, max_duration_for_unit(u_str)) * 100.0).round()
+                                    / 100.0;
                             self.config.settings.duration_value = clamped;
                             self.duration_buf = fmt_number(clamped);
                             self.mark_custom();
@@ -2237,7 +2342,7 @@ impl KlickApp {
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_muted),
                         );
-                        let (rx, cx, sx) = number_field(
+                        let (rx, ax, sx) = number_field(
                             ui,
                             p,
                             "fixed_x",
@@ -2259,8 +2364,15 @@ impl KlickApp {
                                 32767,
                             );
                             self.commit_coords();
-                        } else if cx {
-                            self.commit_coords();
+                        } else {
+                            match ax {
+                                FieldAction::Commit => self.commit_coords(),
+                                FieldAction::Revert => {
+                                    self.coords_err = None;
+                                    self.x_buf = self.config.settings.fixed_x.to_string();
+                                }
+                                FieldAction::None => {}
+                            }
                         }
 
                         ui.label(
@@ -2268,7 +2380,7 @@ impl KlickApp {
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_muted),
                         );
-                        let (ry, cy, sy) = number_field(
+                        let (ry, ay, sy) = number_field(
                             ui,
                             p,
                             "fixed_y",
@@ -2290,8 +2402,15 @@ impl KlickApp {
                                 32767,
                             );
                             self.commit_coords();
-                        } else if cy {
-                            self.commit_coords();
+                        } else {
+                            match ay {
+                                FieldAction::Commit => self.commit_coords(),
+                                FieldAction::Revert => {
+                                    self.coords_err = None;
+                                    self.y_buf = self.config.settings.fixed_y.to_string();
+                                }
+                                FieldAction::None => {}
+                            }
                         }
 
                         let pick_w = (ui.available_width() - 34.0).max(58.0);
@@ -2319,8 +2438,6 @@ impl KlickApp {
                         {
                             self.commit_coords();
                             self.cancel_hotkey_recording();
-                            self.config.settings.points =
-                                vec![(self.config.settings.fixed_x, self.config.settings.fixed_y)];
                             self.picker_target = PickerTarget::AppendSequence;
                             self.picker.open(Some("Add Point #2".to_string()));
                         }
@@ -2381,7 +2498,6 @@ impl KlickApp {
                     ui.add_space(6.0);
                     let mut remove_idx: Option<usize> = None;
                     let mut replace_idx: Option<usize> = None;
-                    let pts = self.config.settings.points.clone();
 
                     Frame::new()
                         .fill(p.field)
@@ -2390,6 +2506,7 @@ impl KlickApp {
                         .inner_margin(Margin::same(6))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            let pts = &self.config.settings.points;
                             let mut render_chips = |ui: &mut Ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
@@ -2520,8 +2637,9 @@ impl KlickApp {
         });
     }
 
-    fn render_humanizer_card(&mut self, ui: &mut Ui, p: &Palette) {
+    fn render_humanizer_card(&mut self, ui: &mut Ui, p: &Palette) -> bool {
         let editable = !self.engine.is_active() && self.pending_start_at.is_none();
+        let mut hold_capped = false;
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -2565,7 +2683,7 @@ impl KlickApp {
                             .font(FontId::monospace(11.0))
                             .color(p.text_muted),
                     );
-                    let (rj, cj, sj) = number_field(
+                    let (rj, aj, sj) = number_field(
                         ui,
                         p,
                         "jitter_pct",
@@ -2587,8 +2705,15 @@ impl KlickApp {
                             80.0,
                         );
                         self.commit_humanizer();
-                    } else if cj {
-                        self.commit_humanizer();
+                    } else {
+                        match aj {
+                            FieldAction::Commit => self.commit_humanizer(),
+                            FieldAction::Revert => {
+                                self.human_err = None;
+                                self.jitter_buf = fmt_number(self.config.settings.jitter_pct);
+                            }
+                            FieldAction::None => {}
+                        }
                     }
                     ui.label(
                         RichText::new("% σ")
@@ -2601,7 +2726,7 @@ impl KlickApp {
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (rp, cp, sp) = number_field(
+                    let (rp, ap, sp) = number_field(
                         ui,
                         p,
                         "pos_jitter",
@@ -2623,8 +2748,16 @@ impl KlickApp {
                             50,
                         );
                         self.commit_humanizer();
-                    } else if cp {
-                        self.commit_humanizer();
+                    } else {
+                        match ap {
+                            FieldAction::Commit => self.commit_humanizer(),
+                            FieldAction::Revert => {
+                                self.human_err = None;
+                                self.pos_jitter_buf =
+                                    self.config.settings.pos_jitter_px.to_string();
+                            }
+                            FieldAction::None => {}
+                        }
                     }
                     ui.label(
                         RichText::new("px")
@@ -2637,7 +2770,7 @@ impl KlickApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     row_label(ui, p, "Hold Duty", editable);
-                    let (r1, c1, s1) = number_field(
+                    let (r1, a1, s1) = number_field(
                         ui,
                         p,
                         "hold_min",
@@ -2659,15 +2792,22 @@ impl KlickApp {
                             500.0,
                         );
                         self.commit_humanizer();
-                    } else if c1 {
-                        self.commit_humanizer();
+                    } else {
+                        match a1 {
+                            FieldAction::Commit => self.commit_humanizer(),
+                            FieldAction::Revert => {
+                                self.human_err = None;
+                                self.hold_min_buf = fmt_number(self.config.settings.hold_min_ms);
+                            }
+                            FieldAction::None => {}
+                        }
                     }
                     ui.label(
                         RichText::new("to")
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (r2, c2, s2) = number_field(
+                    let (r2, a2, s2) = number_field(
                         ui,
                         p,
                         "hold_max",
@@ -2689,8 +2829,15 @@ impl KlickApp {
                             500.0,
                         );
                         self.commit_humanizer();
-                    } else if c2 {
-                        self.commit_humanizer();
+                    } else {
+                        match a2 {
+                            FieldAction::Commit => self.commit_humanizer(),
+                            FieldAction::Revert => {
+                                self.human_err = None;
+                                self.hold_max_buf = fmt_number(self.config.settings.hold_max_ms);
+                            }
+                            FieldAction::None => {}
+                        }
                     }
                     ui.label(
                         RichText::new("ms (0 = off)")
@@ -2700,6 +2847,7 @@ impl KlickApp {
                 });
 
                 if let Some((cap_ms, interval_ms)) = self.hold_duty_cap_ms() {
+                    hold_capped = true;
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -2715,6 +2863,7 @@ impl KlickApp {
                 }
             }
         });
+        hold_capped
     }
 
     fn render_footer(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2768,12 +2917,12 @@ impl KlickApp {
             );
 
             let hk_label = if self.recording_hotkey {
-                "Press key / M4-5...".to_string()
+                "Press key / M4-5..."
             } else {
-                hotkey_display_name(&self.config.hotkey)
+                &self.cached_hotkey_label
             };
             let btn_w = ui.available_width().max(80.0);
-            let hk_resp = keycap_button(ui, p, &hk_label, self.recording_hotkey, editable, btn_w);
+            let hk_resp = keycap_button(ui, p, hk_label, self.recording_hotkey, editable, btn_w);
             if hk_resp
                 .on_hover_text("Click to bind a keyboard key or Mouse4 / Mouse5")
                 .clicked()
@@ -2785,7 +2934,6 @@ impl KlickApp {
         });
 
         ui.add_space(8.0);
-        let hk_name = hotkey_display_name(&self.config.hotkey);
         if let Some(deadline) = self.pending_start_at {
             let rem = deadline
                 .saturating_duration_since(Instant::now())
@@ -2806,11 +2954,11 @@ impl KlickApp {
             }
         } else {
             let cta_text = if active {
-                format!("STOP ({hk_name})")
+                format!("STOP ({})", self.cached_hotkey_label)
             } else {
-                format!("START ({hk_name})")
+                format!("START ({})", self.cached_hotkey_label)
             };
-            if accent_button(
+            let cta_resp = accent_button(
                 ui,
                 p,
                 &cta_text,
@@ -2818,9 +2966,22 @@ impl KlickApp {
                 active,
                 14.0,
                 10,
-            )
-            .clicked()
-            {
+            );
+            let clicked = cta_resp.clicked();
+            if cta_resp.hovered() {
+                let tip = if active {
+                    format!("Stop clicking (or press {})", self.cached_hotkey_label)
+                } else if self.config.settings.position_mode == "cursor" {
+                    format!(
+                        "Start clicking after 2 s arming delay (press {} for instant start)",
+                        self.cached_hotkey_label
+                    )
+                } else {
+                    format!("Start clicking immediately (or press {})", self.cached_hotkey_label)
+                };
+                cta_resp.on_hover_text(tip);
+            }
+            if clicked {
                 self.start_from_ui();
             }
         }
@@ -2892,7 +3053,10 @@ impl KlickApp {
                     .shadow(ctx.style().visuals.window_shadow),
             )
             .show(ctx, |ui| match modal_kind {
-                ModalDialog::UpdatePrompt { release } => {
+                ModalDialog::UpdatePrompt {
+                    release,
+                    formatted_notes,
+                } => {
                     let ver = release.version_text();
                     let (can_self, _) = updater::can_self_update();
                     let primary_lbl = if can_self {
@@ -2938,7 +3102,7 @@ impl KlickApp {
                             ui.set_width(ui.available_width());
                             ScrollArea::vertical().max_height(145.0).show(ui, |ui| {
                                 ui.label(
-                                    RichText::new(updater::format_release_notes(&release.notes))
+                                    RichText::new(&formatted_notes)
                                         .font(FontId::proportional(11.5))
                                         .color(p.text_muted),
                                 );
@@ -2948,17 +3112,24 @@ impl KlickApp {
                     ui.add_space(14.0);
                     let mut keep = true;
                     ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Skip Version")
-                                        .font(FontId::proportional(11.5))
-                                        .color(p.text_faint),
-                                )
-                                .frame(false),
+                        let skip_id = ui.make_persistent_id("skip_ver_hov");
+                        let skip_hov = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<bool>(skip_id))
+                            .unwrap_or(false);
+                        let skip_resp = ui.add(
+                            egui::Label::new(
+                                RichText::new("Skip Version")
+                                    .font(FontId::proportional(11.5))
+                                    .color(if skip_hov { p.text_muted } else { p.text_faint }),
                             )
-                            .clicked()
-                        {
+                            .sense(Sense::click()),
+                        );
+                        if skip_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(skip_id, skip_resp.hovered()));
+                        if skip_resp.clicked() {
                             pending_skip_ver = Some(ver.clone());
                             keep = false;
                         }
@@ -2985,7 +3156,10 @@ impl KlickApp {
                         });
                     });
                     if keep {
-                        next_modal = Some(ModalDialog::UpdatePrompt { release });
+                        next_modal = Some(ModalDialog::UpdatePrompt {
+                            release,
+                            formatted_notes,
+                        });
                     }
                 }
                 ModalDialog::SetupPrompt {
@@ -3249,6 +3423,14 @@ impl eframe::App for KlickApp {
                         self.y_buf = yc.to_string();
                     }
                     PickerTarget::AppendSequence => {
+                        if self.config.settings.points.is_empty()
+                            && self.config.settings.points.len() < MAX_SEQUENCE_POINTS
+                        {
+                            self.config
+                                .settings
+                                .points
+                                .push((self.config.settings.fixed_x, self.config.settings.fixed_y));
+                        }
                         if self.config.settings.points.len() < MAX_SEQUENCE_POINTS {
                             self.config.settings.points.push((xc, yc));
                         }
@@ -3299,8 +3481,19 @@ impl eframe::App for KlickApp {
         }
         self.sync_window_title(ctx, &snap);
 
+        let (maximized, fullscreen, cur_size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.maximized == Some(true),
+                vp.fullscreen == Some(true),
+                vp.inner_rect.map(|r| r.size()),
+            )
+        });
+        let modifier_drag_active = self.handle_modifier_drag_and_resize(ctx, maximized);
+
         self.any_field_focused = false;
         let mut measured_h = 0.0_f32;
+        let mut humanizer_hold_capped = false;
 
         if self.mini_hud {
             egui::CentralPanel::default()
@@ -3338,7 +3531,7 @@ impl eframe::App for KlickApp {
                                 ui.add_space(9.0);
                                 self.render_target_card(ui, p, &snap);
                                 ui.add_space(9.0);
-                                self.render_humanizer_card(ui, p);
+                                humanizer_hold_capped = self.render_humanizer_card(ui, p);
                                 ui.add_space(10.0);
                                 self.render_footer(ui, p);
                             });
@@ -3351,22 +3544,18 @@ impl eframe::App for KlickApp {
             self.render_modal(ctx, p);
         }
 
-        // Sync hotkey suspension when typing inside inputs, modals, or picking coords
-        let conflict = self.any_field_focused && conflicts_with_numeric_entry(&self.config.hotkey);
-        self.hotkeys.set_suspended(
-            conflict || self.recording_hotkey || self.picker.is_active() || self.modal.is_some(),
-        );
+        // Sync hotkey suspension only when state transitions
+        let suspend = (self.any_field_focused && self.hotkey_conflicts_numeric)
+            || self.recording_hotkey
+            || self.picker.is_active()
+            || self.modal.is_some();
+        if suspend != self.last_hotkeys_suspended {
+            self.last_hotkeys_suspended = suspend;
+            self.hotkeys.set_suspended(suspend);
+        }
 
         // Adapt window height only when sections collapse/expand, preserving manual/AltSnap resizes.
-        let (maximized, fullscreen, cur_size) = ctx.input(|i| {
-            let vp = i.viewport();
-            (
-                vp.maximized == Some(true),
-                vp.fullscreen == Some(true),
-                vp.inner_rect.map(|r| r.size()),
-            )
-        });
-        if self.auto_resize_frames == 0 && !maximized && !fullscreen {
+        if self.auto_resize_frames == 0 && !maximized && !fullscreen && !modifier_drag_active {
             if let (Some(cur), Some(last)) = (cur_size, self.last_auto_size) {
                 if (cur.x - last.x).abs() > 6.0 || (cur.y - last.y).abs() > 6.0 {
                     self.user_resized = true;
@@ -3383,7 +3572,7 @@ impl eframe::App for KlickApp {
             humanize: self.config.settings.humanize,
             modal: self.modal.is_some(),
             progress_bar: snap.target > 0 || snap.target_duration_secs > 0.0,
-            hold_capped: self.hold_duty_cap_ms().is_some(),
+            hold_capped: humanizer_hold_capped,
         };
         if self.last_layout_sig != Some(layout_sig) {
             self.last_layout_sig = Some(layout_sig);
@@ -3392,19 +3581,15 @@ impl eframe::App for KlickApp {
             }
         }
         if self.auto_resize_frames > 0 {
-            if maximized || fullscreen || self.user_resized {
+            if maximized || fullscreen || self.user_resized || modifier_drag_active {
                 self.auto_resize_frames = 0;
             } else {
                 self.auto_resize_frames -= 1;
                 if self.mini_hud {
                     let target_h = measured_h.clamp(48.0, 96.0);
-                    let cur_w = if self.user_resized {
-                        cur_size.map(|s| s.x).unwrap_or(348.0).max(MIN_HUD_W)
-                    } else {
-                        348.0
-                    };
+                    let cur_w = 348.0;
                     if (target_h - self.last_target_h).abs() >= 1.5
-                        || cur_size.is_some_and(|s| !self.user_resized && (s.x - cur_w).abs() >= 1.5)
+                        || cur_size.is_some_and(|s| (s.x - cur_w).abs() >= 1.5)
                     {
                         self.last_target_h = target_h;
                         self.last_auto_size = Some(Vec2::new(cur_w, target_h));
@@ -3523,6 +3708,359 @@ impl eframe::App for KlickApp {
     }
 }
 
+impl KlickApp {
+    fn handle_modifier_drag_and_resize(&mut self, ctx: &egui::Context, maximized: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            if self.recording_hotkey || self.picker.is_active() {
+                self.modifier_resize = None;
+                return false;
+            }
+
+            if let Some(mut rs) = self.modifier_resize {
+                if !win_drag::rbutton_down() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.modifier_resize = None;
+                    return false;
+                }
+                if let Some(cur) = self.backend.position() {
+                    let dx = cur.0 - rs.start_cursor.0;
+                    let dy = cur.1 - rs.start_cursor.1;
+                    let (orig_l, orig_t, orig_r, orig_b) = rs.start_rect;
+                    let (min_w, min_h) = rs.min_outer;
+                    const SNAP_PX: i32 = 12;
+                    let snap = !win_drag::shift_down();
+
+                    let (new_l, new_r) = if rs.edge_x < 0 {
+                        let mut l = orig_l + dx;
+                        if snap {
+                            if let Some((wl, _, _, _)) = rs.work_area {
+                                if (l - wl).abs() <= SNAP_PX {
+                                    l = wl;
+                                }
+                            }
+                        }
+                        (l.min(orig_r - min_w), orig_r)
+                    } else if rs.edge_x > 0 {
+                        let mut r = orig_r + dx;
+                        if snap {
+                            if let Some((_, _, wr, _)) = rs.work_area {
+                                if (r - wr).abs() <= SNAP_PX {
+                                    r = wr;
+                                }
+                            }
+                        }
+                        (orig_l, r.max(orig_l + min_w))
+                    } else {
+                        (orig_l, orig_r)
+                    };
+
+                    let (new_t, new_b) = if rs.edge_y < 0 {
+                        let mut t = orig_t + dy;
+                        if snap {
+                            if let Some((_, wt, _, _)) = rs.work_area {
+                                if (t - wt).abs() <= SNAP_PX {
+                                    t = wt;
+                                }
+                            }
+                        }
+                        (t.min(orig_b - min_h), orig_b)
+                    } else if rs.edge_y > 0 {
+                        let mut b = orig_b + dy;
+                        if snap {
+                            if let Some((_, _, _, wb)) = rs.work_area {
+                                if (b - wb).abs() <= SNAP_PX {
+                                    b = wb;
+                                }
+                            }
+                        }
+                        (orig_t, b.max(orig_t + min_h))
+                    } else {
+                        (orig_t, orig_b)
+                    };
+
+                    let next_rect = (new_l, new_t, new_r, new_b);
+                    if next_rect != rs.last_rect {
+                        win_drag::set_window_pos(
+                            rs.hwnd,
+                            new_l,
+                            new_t,
+                            new_r - new_l,
+                            new_b - new_t,
+                        );
+                        rs.last_rect = next_rect;
+                        self.modifier_resize = Some(rs);
+                    }
+                    self.user_resized = true;
+                    self.auto_resize_frames = 0;
+                    let icon = match (rs.edge_x, rs.edge_y) {
+                        (-1, -1) => CursorIcon::ResizeNorthWest,
+                        (1, -1) => CursorIcon::ResizeNorthEast,
+                        (-1, 1) => CursorIcon::ResizeSouthWest,
+                        (1, 1) => CursorIcon::ResizeSouthEast,
+                        (-1, 0) => CursorIcon::ResizeWest,
+                        (1, 0) => CursorIcon::ResizeEast,
+                        (0, -1) => CursorIcon::ResizeNorth,
+                        _ => CursorIcon::ResizeSouth,
+                    };
+                    ctx.set_cursor_icon(icon);
+                    ctx.request_repaint_after(Duration::from_millis(8));
+                }
+                return true;
+            }
+
+            let (win_down, alt_only) = win_drag::modifier_drag_active();
+            if !(win_down || alt_only) {
+                return false;
+            }
+
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("mod_drag_shield"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .order(egui::Order::Tooltip)
+                .show(ctx, |ui| {
+                    let resp = ui.allocate_rect(screen, Sense::click_and_drag());
+                    let pointer_inside = ctx
+                        .input(|i| i.pointer.hover_pos().is_some_and(|p| screen.contains(p)));
+                    if resp.hovered() || pointer_inside {
+                        ctx.set_cursor_icon(CursorIcon::Grab);
+                        let (lmb_pressed, rmb_pressed) = ctx.input(|i| {
+                            (i.pointer.primary_pressed(), i.pointer.secondary_pressed())
+                        });
+                        if lmb_pressed {
+                            win_drag::suppress_modifier_menu();
+                            if self
+                                .last_mod_lmb_at
+                                .is_some_and(|t| t.elapsed() < Duration::from_millis(350))
+                            {
+                                self.last_mod_lmb_at = None;
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                            } else {
+                                self.last_mod_lmb_at = Some(Instant::now());
+                                self.auto_resize_frames = 0;
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
+                        } else if rmb_pressed {
+                            win_drag::suppress_modifier_menu();
+                            if maximized {
+                                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                            } else if let Some(cur) = self.backend.position() {
+                                let hwnd = win_drag::root_hwnd_at(cur);
+                                if let Some(rect) = win_drag::get_window_rect(hwnd) {
+                                    let (l, t, r, b) = rect;
+                                    let w = (r - l).max(1) as f32;
+                                    let h = (b - t).max(1) as f32;
+                                    let rx = (cur.0 - l) as f32 / w;
+                                    let ry = (cur.1 - t) as f32 / h;
+                                    let mut edge_x: i8 =
+                                        if rx < 0.33 { -1 } else if rx > 0.67 { 1 } else { 0 };
+                                    let mut edge_y: i8 =
+                                        if ry < 0.33 { -1 } else if ry > 0.67 { 1 } else { 0 };
+                                    if edge_x == 0 && edge_y == 0 {
+                                        edge_x = 1;
+                                        edge_y = 1;
+                                    }
+                                    let ppp = ctx.pixels_per_point().max(1.0);
+                                    let (min_w_log, min_h_log) = if self.mini_hud {
+                                        (MIN_HUD_W, MIN_HUD_H)
+                                    } else {
+                                        (MIN_FULL_W, MIN_FULL_H)
+                                    };
+                                    let (nc_w, nc_h) = win_drag::client_size(hwnd)
+                                        .map(|(cw, ch)| ((r - l - cw).max(0), (b - t - ch).max(0)))
+                                        .unwrap_or((0, 0));
+                                    let min_outer = (
+                                        (min_w_log * ppp).round() as i32 + nc_w,
+                                        (min_h_log * ppp).round() as i32 + nc_h,
+                                    );
+                                    self.modifier_resize = Some(ModifierResizeState {
+                                        hwnd,
+                                        start_cursor: cur,
+                                        start_rect: rect,
+                                        edge_x,
+                                        edge_y,
+                                        min_outer,
+                                        work_area: win_drag::monitor_work_area(hwnd),
+                                        last_rect: rect,
+                                    });
+                                    self.user_resized = true;
+                                    self.auto_resize_frames = 0;
+                                    ctx.request_repaint_after(Duration::from_millis(8));
+                                }
+                            }
+                        }
+                    }
+                });
+            true
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (ctx, maximized);
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_drag {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetActiveWindow, GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClientRect, GetWindowRect, GetWindowThreadProcessId, SetWindowPos,
+        WindowFromPoint, GA_ROOT, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    };
+
+    use crate::core::input_backend::INJECTED_MARKER;
+
+    pub fn modifier_drag_active() -> (bool, bool) {
+        unsafe {
+            let win_down =
+                GetAsyncKeyState(VK_LWIN as i32) < 0 || GetAsyncKeyState(VK_RWIN as i32) < 0;
+            let alt_down = GetAsyncKeyState(VK_MENU as i32) < 0;
+            let ctrl_down = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+            // Exclude Ctrl+Alt (AltGr on international keyboards) from triggering drag mode.
+            (win_down, alt_down && !ctrl_down)
+        }
+    }
+
+    pub fn rbutton_down() -> bool {
+        unsafe { GetAsyncKeyState(VK_RBUTTON as i32) < 0 }
+    }
+
+    pub fn shift_down() -> bool {
+        unsafe { GetAsyncKeyState(VK_SHIFT as i32) < 0 }
+    }
+
+    pub fn suppress_modifier_menu() {
+        let mk = |flags: u32| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0xFF,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: INJECTED_MARKER,
+                },
+            },
+        };
+        let inputs = [mk(0), mk(KEYEVENTF_KEYUP)];
+        unsafe {
+            SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+        }
+    }
+
+    fn is_own_window(hwnd: HWND) -> bool {
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        pid == std::process::id()
+    }
+
+    pub fn root_hwnd_at(cur: (i32, i32)) -> isize {
+        unsafe {
+            let under = WindowFromPoint(POINT { x: cur.0, y: cur.1 });
+            if !under.is_null() {
+                let root = GetAncestor(under, GA_ROOT);
+                if is_own_window(root) {
+                    return root as isize;
+                }
+            }
+            let active = GetActiveWindow();
+            if !active.is_null() {
+                let root = GetAncestor(active, GA_ROOT);
+                if is_own_window(root) {
+                    return root as isize;
+                }
+            }
+            0
+        }
+    }
+
+    pub fn get_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        if hwnd == 0 {
+            return None;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe { GetWindowRect(hwnd as HWND, &mut r) };
+        if ok != 0 {
+            Some((r.left, r.top, r.right, r.bottom))
+        } else {
+            None
+        }
+    }
+
+    pub fn client_size(hwnd: isize) -> Option<(i32, i32)> {
+        if hwnd == 0 {
+            return None;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe { GetClientRect(hwnd as HWND, &mut r) };
+        if ok != 0 {
+            Some((r.right - r.left, r.bottom - r.top))
+        } else {
+            None
+        }
+    }
+
+    pub fn monitor_work_area(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mon = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
+            if mon.is_null() {
+                return None;
+            }
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let w = mi.rcWork;
+                Some((w.left, w.top, w.right, w.bottom))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn set_window_pos(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 const fn row_label_w_pad() -> f32 {
     crate::ui::widgets::ROW_LABEL_W + 6.0
 }
@@ -3534,24 +4072,12 @@ fn render_progress_bar(
     height: f32,
     space_before: f32,
 ) {
-    let (frac, tip) = if snap.target > 0 {
-        let f = (snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0);
-        let pct = (f * 100.0).round() as u32;
-        (
-            Some(f),
-            format!(
-                "{pct}% complete · {} / {} clicks",
-                fmt_with_commas(snap.run_clicks),
-                fmt_with_commas(snap.target)
-            ),
-        )
+    let frac = if snap.target > 0 {
+        Some((snap.run_clicks as f32 / snap.target as f32).clamp(0.0, 1.0))
     } else if snap.target_duration_secs > 0.0 {
-        let f = (snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0);
-        let pct = (f * 100.0).round() as u32;
-        let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
-        (Some(f), format!("{pct}% complete · {rem:.1} s remaining"))
+        Some((snap.elapsed_secs as f32 / snap.target_duration_secs as f32).clamp(0.0, 1.0))
     } else {
-        (None, String::new())
+        None
     };
     if let Some(frac) = frac {
         ui.add_space(space_before);
@@ -3566,23 +4092,47 @@ fn render_progress_bar(
             ui.painter()
                 .rect_filled(fill_rect, CornerRadius::same(2), p.accent);
         }
-        bar_resp.on_hover_text(tip);
+        if bar_resp.hovered() {
+            let pct = (frac * 100.0).round() as u32;
+            let tip = if snap.target > 0 {
+                format!(
+                    "{pct}% complete · {} / {} clicks",
+                    fmt_with_commas(snap.run_clicks),
+                    fmt_with_commas(snap.target)
+                )
+            } else {
+                let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
+                format!("{pct}% complete · {rem:.1} s remaining")
+            };
+            bar_resp.on_hover_text(tip);
+        }
     }
 }
 
 fn fmt_elapsed(secs_total: f64) -> String {
-    let total = secs_total.max(0.0);
-    let mins = (total as u64) / 60;
-    let secs = total - (mins * 60) as f64;
-    format!("{mins:02}:{secs:04.1}")
+    let total_tenths = (secs_total.max(0.0) * 10.0).round() as u64;
+    let tenths = total_tenths % 10;
+    let total_secs = total_tenths / 10;
+    let secs = total_secs % 60;
+    let total_mins = total_secs / 60;
+    let mins = total_mins % 60;
+    let hours = total_mins / 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}.{tenths}")
+    } else {
+        format!("{mins:02}:{secs:02}.{tenths}")
+    }
 }
 
-fn decode_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let img = image::load_from_memory(ICON_PNG)
-        .ok()?
-        .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
-        .into_rgba8();
-    let (w, h) = img.dimensions();
-    let color_image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
-    Some(ctx.load_texture("klick_logo", color_image, egui::TextureOptions::LINEAR))
+#[cfg(test)]
+mod tests {
+    use super::fmt_elapsed;
+
+    #[test]
+    fn elapsed_formatting_handles_rollover_and_hours() {
+        assert_eq!(fmt_elapsed(0.0), "00:00.0");
+        assert_eq!(fmt_elapsed(-1.5), "00:00.0");
+        assert_eq!(fmt_elapsed(59.97), "01:00.0");
+        assert_eq!(fmt_elapsed(3661.4), "1:01:01.4");
+    }
 }

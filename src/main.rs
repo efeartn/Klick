@@ -55,17 +55,26 @@ fn run_smoke_test() -> i32 {
     0
 }
 
-fn load_window_icon() -> Option<egui::IconData> {
-    let img = image::load_from_memory(ICON_PNG)
-        .ok()?
+fn load_startup_icons() -> (Option<egui::IconData>, Option<egui::ColorImage>) {
+    let Ok(decoded) = image::load_from_memory(ICON_PNG) else {
+        return (None, None);
+    };
+    let win_rgba = decoded
         .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
-    let (width, height) = img.dimensions();
-    Some(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    })
+    let (ww, wh) = win_rgba.dimensions();
+    let win_icon = egui::IconData {
+        rgba: win_rgba.into_raw(),
+        width: ww,
+        height: wh,
+    };
+    let logo_rgba = decoded
+        .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    let (lw, lh) = logo_rgba.dimensions();
+    let logo_image =
+        egui::ColorImage::from_rgba_unmultiplied([lw as usize, lh as usize], &logo_rgba);
+    (Some(win_icon), Some(logo_image))
 }
 
 fn main() -> eframe::Result<()> {
@@ -131,7 +140,8 @@ fn main() -> eframe::Result<()> {
         .with_resizable(true)
         .with_drag_and_drop(false);
 
-    if let Some(icon) = load_window_icon() {
+    let (window_icon, mut logo_image) = load_startup_icons();
+    if let Some(icon) = window_icon {
         viewport = viewport.with_icon(Arc::new(icon));
     }
 
@@ -152,6 +162,7 @@ fn main() -> eframe::Result<()> {
                     preview_dialog,
                     screenshot_out,
                     profile,
+                    logo_image: logo_image.take(),
                 },
             )))
         }),

@@ -134,15 +134,20 @@ fn windows_prefers_dark() -> Option<bool> {
         }
     }
 
-    let subkey: Vec<u16> =
+    static SUBKEY: OnceLock<Vec<u16>> = OnceLock::new();
+    static VAL_NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    let subkey = SUBKEY.get_or_init(|| {
         OsStr::new(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
             .encode_wide()
             .chain(std::iter::once(0))
-            .collect();
-    let val_name: Vec<u16> = OsStr::new("AppsUseLightTheme")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+            .collect()
+    });
+    let val_name = VAL_NAME.get_or_init(|| {
+        OsStr::new("AppsUseLightTheme")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    });
 
     let result = unsafe {
         let mut hkey: HKEY = std::ptr::null_mut();

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::hotkeys::normalize_binding;
-use crate::core::validation::{clamp_f64, fmt_number, to_interval_ms};
+use crate::core::validation::{clamp_f64, fmt_number, from_interval_ms, to_interval_ms};
 use crate::meta::APP_NAME;
 
 pub const SCHEMA_VERSION: u32 = 6;
@@ -78,11 +78,18 @@ impl Default for ProfileSettings {
 
 impl ProfileSettings {
     pub fn sanitize(&mut self) {
-        if !self.speed_value.is_finite() || self.speed_value <= 0.0 {
-            self.speed_value = 10.0;
-        }
         if !matches!(self.speed_unit.as_str(), "ms" | "sec" | "min" | "cps") {
             self.speed_unit = "ms".to_string();
+        }
+        if !self.speed_value.is_finite() || self.speed_value <= 0.0 {
+            self.speed_value = 10.0;
+        } else {
+            let clamped = from_interval_ms(
+                to_interval_ms(self.speed_value, &self.speed_unit),
+                &self.speed_unit,
+            );
+            let rounded = (clamped * 10_000.0).round() / 10_000.0;
+            self.speed_value = if rounded > 0.0 { rounded } else { 10.0 };
         }
         if !matches!(self.repeat_mode.as_str(), "infinite" | "fixed" | "timer") {
             self.repeat_mode = "infinite".to_string();
@@ -400,14 +407,14 @@ impl AppConfig {
         let json =
             serde_json::to_string_pretty(self).map_err(|e| format!("Serialize error: {e}"))?;
         let tmp = path.with_extension("json.tmp");
-        if let Err(e) = fs::write(&tmp, json) {
+        if let Err(e) = fs::write(&tmp, &json) {
             let _ = fs::remove_file(&tmp);
             return Err(format!("Failed writing temp config: {e}"));
         }
         if let Err(e) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             // Windows rename can fail if target exists; fall back to copy/overwrite
-            fs::write(path, serde_json::to_string_pretty(self).unwrap_or_default())
+            fs::write(path, &json)
                 .map_err(|e2| format!("Failed saving config ({e}; {e2})"))?;
         }
         Ok(())
@@ -573,6 +580,10 @@ mod tests {
             "settings": { "duration_value": 5000.0, "duration_unit": "min" }
         }));
         assert_eq!(min_cap.settings.duration_value, 1440.0);
+        let cps_cap = AppConfig::from_json_lenient(&serde_json::json!({
+            "settings": { "speed_value": 50000.0, "speed_unit": "cps" }
+        }));
+        assert_eq!(cps_cap.settings.speed_value, 1000.0);
     }
 
     #[test]

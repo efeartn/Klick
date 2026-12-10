@@ -1,14 +1,28 @@
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::OnceLock;
 use std::thread;
+
+fn audio_sender() -> &'static SyncSender<u32> {
+    static SENDER: OnceLock<SyncSender<u32>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<u32>(1);
+        let _ = thread::Builder::new()
+            .name("Klick-AudioCue".to_string())
+            .spawn(move || {
+                while let Ok(freq) = rx.recv() {
+                    play_worker(freq, 35);
+                }
+            });
+        tx
+    })
+}
 
 pub fn play_cue(starting: bool, enabled: bool) {
     if !enabled {
         return;
     }
     let freq: u32 = if starting { 1320 } else { 880 };
-    thread::Builder::new()
-        .name("Klick-AudioCue".to_string())
-        .spawn(move || play_worker(freq, 35))
-        .ok();
+    let _ = audio_sender().try_send(freq);
 }
 
 #[cfg(target_os = "windows")]

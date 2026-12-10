@@ -2,6 +2,23 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.4] - 2026-12-10
+
+### Changed & Restored
+- **Classic Cursor Logo Restored (`assets/icon.png`, `assets/icon.ico`, `assets/icon.icns`, `assets/logo.svg`)**: Restored the sharp high-contrast `v1.2.2` cursor logo across Windows, macOS, Linux, and documentation.
+
+### Fixed
+- **Windows AltSnap / `Win`+`Alt` Drag-Move & 9-Zone Resize (`src/ui/app.rs`)**: Added direct `Win`/`Alt` + Left-drag (`ViewportCommand::StartDrag` with native Aero Snap), `Win`/`Alt` + Double-Left-Click maximize/restore toggle, and `Win`/`Alt` + Right-drag 9-zone Win32 `SetWindowPos` resizing inside the Klick window while suppressing menu activation via synthetic `0xFF` (`INJECTED_MARKER`) keystrokes and excluding `AltGr` (`Ctrl+Alt`); refined with frame-accurate non-client minimum bounds, process-guarded `HWND` lookup, `12 px` magnetic monitor work-area edge snapping (`Shift` to bypass), skipped no-op `SetWindowPos` calls, clean unmaximize before right-drag resize, and `~120 Hz` repaint pacing.
+- **Config Speed Clamping & Escape Revert (`src/core/config.rs`, `src/ui/widgets.rs`, `src/ui/app.rs`)**: Clamped `speed_value` into the valid interval bounds for `speed_unit` during `ProfileSettings::sanitize()`, fixed pressing `Escape` inside numeric fields so it cleanly reverts to the saved config value instead of committing on focus loss, preserved unsaved typed duration values across `sec`/`min`/`hr` unit switches, avoided pre-populating a dangling 1-point `Fixed XY` sequence before picker confirmation, cleared stale validation flashes on config sync, and rewrote `fmt_elapsed` using integer tenths with hour formatting above 60 minutes.
+
+### Changed & Optimized
+- **Engine, Audio & UI Efficiency (`src/core/clicker.rs`, `src/core/sound.rs`, `src/core/config.rs`, `src/core/hotkeys.rs`, `src/core/validation.rs`, `src/main.rs`, `src/ui/theme.rs`, `src/ui/widgets.rs`, `src/ui/app.rs`)**:
+  - Throttled failsafe corner queries in `KlickWorker` to `20 ms` and reused the sampled cursor position for Humanizer `Spread ± px`.
+  - Replaced per-cue thread spawns with a single persistent non-blocking `Klick-AudioCue` worker channel (`sync_channel(1)`).
+  - Decoded the embedded icon PNG once at startup (`load_startup_icons`), cached wide Win32 registry strings for theme polling, cached hotkey display/conflict lookups and modal release notes, added zero-allocation idle title, header badge/tooltip, and single-pass `hold_duty_cap_ms` fast-paths, eliminated per-frame banner/sequence/sparkline clones, gated `set_suspended` updates on state changes, and evaluated hover tooltip strings lazily.
+  - Formatted slow `< 0.01 CPS` rate hints in `clicks/min` and `clicks/hr` instead of `0.00 CPS`.
+- **UI Polish (`src/ui/widgets.rs`, `src/ui/app.rs`)**: Added interpolated track colors and thumb rim strokes to `toggle_switch`, pressed states and active segment borders in `segmented_control`, a breathing halo border while recording hotkeys in `keycap_button`, Mini-HUD `#N/M` multi-point sequence indicator, interactive `"Skip Version"` hover feedback, and keyboard/CTA tooltips.
+
 ## [1.2.3] - 2026-12-10
 
 ### Added & Redesigned

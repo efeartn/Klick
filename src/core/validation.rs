@@ -161,8 +161,14 @@ pub fn effective_rate_hint_ex(value: f64, unit: &str, double_click: bool) -> Str
             "Effective rate: ~{} CPS  (min 1 ms)",
             fmt_with_commas(cps.round() as u64)
         )
+    } else if cps >= 0.01 {
+        format!("Effective rate: ~{cps:.2} CPS  (min 1 ms)")
+    } else if cps >= 1.0 / 60.0 {
+        let per_min = fmt_number(((cps * 60.0) * 10.0).round() / 10.0);
+        format!("Effective rate: ~{per_min} clicks/min  (min 1 ms)")
     } else {
-        format!("Effective rate: ~{:.2} CPS  (min 1 ms)", cps)
+        let per_hr = fmt_number(((cps * 3600.0) * 10.0).round() / 10.0);
+        format!("Effective rate: ~{per_hr} clicks/hr  (min 1 ms)")
     };
     if double_click {
         let click_rate = cps * 2.0;
@@ -171,8 +177,14 @@ pub fn effective_rate_hint_ex(value: f64, unit: &str, double_click: bool) -> Str
                 "{base}  ·  2x (~{} clicks/s)",
                 fmt_with_commas(click_rate.round() as u64)
             )
-        } else {
+        } else if click_rate >= 0.01 {
             format!("{base}  ·  2x ({click_rate:.2} clicks/s)")
+        } else if click_rate >= 1.0 / 60.0 {
+            let per_min = fmt_number(((click_rate * 60.0) * 10.0).round() / 10.0);
+            format!("{base}  ·  2x (~{per_min} clicks/min)")
+        } else {
+            let per_hr = fmt_number(((click_rate * 3600.0) * 10.0).round() / 10.0);
+            format!("{base}  ·  2x (~{per_hr} clicks/hr)")
         }
     } else {
         base
@@ -208,6 +220,9 @@ mod tests {
             effective_rate_hint_ex(10.0, "ms", true),
             "Effective rate: ~100 CPS  (min 1 ms)  ·  2x (~200 clicks/s)"
         );
+        let slow_hint = effective_rate_hint(60.0, "min");
+        assert!(!slow_hint.contains("0.00 CPS"), "unexpected 0.00 CPS: {slow_hint}");
+        assert!(slow_hint.contains("clicks/hr"), "expected clicks/hr: {slow_hint}");
     }
 
     #[test]

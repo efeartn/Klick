@@ -746,7 +746,6 @@ mod platform {
                         }
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
-                        sync_mouse(&mut mouse_hook);
                     }
 
                     if !mouse_hook.is_null() {
