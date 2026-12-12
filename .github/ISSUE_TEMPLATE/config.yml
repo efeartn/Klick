@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Klick Project Website
+    url: https://efeartn.github.io/Klick/
+    about: Features, FAQs, and OS-aware downloads
+  - name: Latest Releases
+    url: https://github.com/efeartn/Klick/releases/latest
+    about: Download installers and portable builds for Windows, macOS, and Linux

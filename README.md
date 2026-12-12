@@ -4,18 +4,23 @@
 
 # Klick
 
-**High-precision, lightweight native desktop auto-clicker for Windows, macOS, and Linux (Wayland / Hyprland & X11).**
+**Fast, clean, ad-free desktop auto-clicker for Windows, macOS, and Linux.**
 
-Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`, CoreGraphics, `/dev/uinput` + Hyprland IPC, X11 XTest), 1 ms multimedia timing (`timeBeginPeriod`), and a utilitarian **Carbon & Precision Emerald** palette.
+Built in Rust for instant startup, natural human-like timing, multi-point click sequences, a compact Mini-HUD, and instant panic stops—with zero bloatware or sketchy installers.
 
+[![Website](https://img.shields.io/badge/Website-efeartn.github.io%2FKlick-10A37F)](https://efeartn.github.io/Klick/)
 [![Latest Release](https://img.shields.io/github/v/release/efeartn/Klick?color=10A37F&label=Release)](https://github.com/efeartn/Klick/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/efeartn/Klick/total?color=10A37F&label=Downloads)](https://github.com/efeartn/Klick/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20(Wayland%20%2F%20X11)-52525B)](#download--quick-start)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20(Wayland%20%2F%20X11)-52525B)](#download--install)
-[![Changelog](https://img.shields.io/badge/Changelog-History-3F3F46)](CHANGELOG.md)
 
-[![Download Windows Setup](https://img.shields.io/badge/Windows%20Installer-Klick--Setup.exe-10A37F?style=for-the-badge&logo=windows)](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe)
+[![Windows Installer](https://img.shields.io/badge/Windows%20Installer-Klick--Setup.exe-10A37F?style=for-the-badge&logo=windows)](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe)
 &nbsp;
-[![Portable & Other Platforms](https://img.shields.io/badge/All%20Downloads-GitHub%20Releases-27272A?style=for-the-badge)](https://github.com/efeartn/Klick/releases/latest)
+[![macOS](https://img.shields.io/badge/macOS-Klick--macOS.zip-27272A?style=for-the-badge&logo=apple)](https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip)
+&nbsp;
+[![Linux](https://img.shields.io/badge/Linux-Klick--Linux.zip-27272A?style=for-the-badge&logo=linux)](https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip)
+&nbsp;
+[![Website](https://img.shields.io/badge/Project%20Site-Open-142923?style=for-the-badge)](https://efeartn.github.io/Klick/)
 
 </div>
 
@@ -31,9 +36,21 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
     </td>
     <td align="center" width="50%">
       <strong>Carbon Light Mode</strong><br/><br/>
-      <img src="docs/screenshots/app-light.png" alt="Klick Light Mode" width="360" />
+      <img src="docs/screenshots/app-light.png" alt="Klick Carbon Light Mode" width="360" />
     </td>
   </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>Compact Mini-HUD</strong><br/><br/>
+      <img src="docs/screenshots/mini-hud.png" alt="Klick Compact Mini-HUD" width="340" />
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>More screenshots (Windows Programs Setup &amp; Auto-Updater)</summary>
+<br/>
+<table>
   <tr>
     <td align="center" width="50%">
       <strong>Windows Programs Setup</strong><br/><br/>
@@ -44,47 +61,65 @@ Built in pure **Rust** with `egui` / `eframe`, native OS input APIs (`SendInput`
       <img src="docs/screenshots/update-prompt.png" alt="Klick Update Prompt" width="340" />
     </td>
   </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <strong>Compact Mini-HUD Mode</strong><br/><br/>
-      <img src="docs/screenshots/mini-hud.png" alt="Klick Compact Mini-HUD" width="340" />
-    </td>
-  </tr>
 </table>
+</details>
 
 ---
 
-## Pure Native Performance (`v1.2.4`)
+## Why Klick?
 
-Standalone native desktop auto-clicker designed for instant startup, event-driven zero-wakeup idle CPU, minimal memory footprint, and deterministic click timing across Windows, macOS, and Linux:
-
-- **Single Native Executable:** Ships as a standalone **`~5 MB`** LTO-optimized binary with zero runtime dependencies or temporary extraction delays.
-- **Instant Launch & Live Telemetry:** Opens cleanly in under **`200 ms`** with a live CPS sparkline (peak & average hover stats), per-run Fixed/Timer progress bar, breathing status pill, and live taskbar CPS title.
-- **Stop-After Timer & Multi-Point Sequences:** Run indefinitely, stop after a fixed click count, or auto-stop via **Timer** (`sec` / `min` / `hr`), plus pick ordered multi-point **Fixed XY** target sequences (up to 32 points).
-- **Compact Mini-HUD & Profile Sharing:** Collapse Klick into an always-on-top floating **Mini-HUD** bar anytime, import/export profiles as JSON, or launch straight into a preset/file via `--profile <Preset|File.json>`.
-- **Safe & Adaptive Workspace:** Inactive sections collapse cleanly while keeping a standard resizable Win32 frame (`WS_THICKFRAME`) and responsive layout down to `380 × 300` compatible with **AltSnap**, plus a 2-second cancellable safety countdown when clicking **START** in `Follow Cursor` mode.
-- **Multi-Monitor Coordinate Picker:** Fullscreen crosshair overlay with a pulsing target ring, cursor-anchored coordinate pill, and multi-monitor top-left corner failsafe.
-- **Follow Cursor & `10 ms` Default:** Ready immediately on launch to click at your pointer (`10 ms` / `~100 CPS`), scaling from `1 click/hour` up to **`1,000 CPS`** (`1 ms` interval).
-- **Zero-Delay Global Triggers & Localized Keycaps:** Press **`F6`** (`Toggle` or `Hold`) via a lock-free Windows keyboard hook fast-path, bind **Mouse4 / Mouse5**, Numpad, or localized keyboard keys with laptop `Fn` prefix filtering, or press **`Esc`** / fling pointer to the top-left corner to stop immediately.
+- **100% Clean & Open Source (`~5 MB`):** Ships as a standalone native Rust binary with zero adware, zero bundled offers, zero telemetry, and instant startup (`< 200 ms`).
+- **Natural Humanizer:** Smooth out robotic intervals with Gaussian timing jitter, realistic hold durations, and zero-drift pixel spread (`Spread ± px`).
+- **Multi-Point Sequences & Timers:** Pick up to **32 screen coordinates** in order using the fullscreen crosshair picker, stop after an exact click count, or set an auto-stop timer up to `24 hr`.
+- **Compact Always-On-Top Mini-HUD:** Collapse the full window into a slim floating control bar with live CPS, progress, and active `#N/M` sequence step tracking.
+- **Built-In Panic Failsafes:** Press **`Esc`**, tap your trigger hotkey (**`F6`** by default, plus **`Mouse4`/`Mouse5`** support), or move your pointer to the top-left corner `(0, 0)` to stop immediately—with guaranteed button release and a 2-second arming countdown in `Follow Cursor` mode.
+- **Responsive Across Desktops:** Works cleanly on Windows (including high-DPI tiling and AltSnap/Win+Alt drag-resize), macOS, and Linux (**Wayland/Hyprland** & **X11**).
 
 ---
 
-## Download & Install
+## How Klick Compares
+
+| Feature | **Klick** | Legacy Windows Clickers | Scripts (AHK / ydotool) |
+| --- | --- | --- | --- |
+| **Open source & zero adware** | Yes (`GPL-3.0`, public CI) | Closed source / ad-mirror risks | Depends on script |
+| **Windows, macOS & Linux (Wayland + X11)** | Native on all three | Windows only | OS-specific rewrites |
+| **Modern Dark/Light UI + Mini-HUD** | Yes + live CPS sparkline | Dated fixed dialogs | CLI / manual editing |
+| **Humanizer jitter, hold duty & spread** | Built-in sliders & preset | Basic fixed intervals | Must code math yourself |
+| **Multi-point click sequences (up to 32)** | Visual crosshair picker | Single coordinate only | Manual pixel editing |
+| **Built-in panic failsafes & release guard** | `Esc`, corner `(0, 0)`, auto-release | Hotkey only | Must wire manually |
+| **Ready in 10 seconds with no coding** | Download, launch, press `F6` | Simple UI | Requires scripting |
+
+---
+
+## Download & Quick Start
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Windows (Installer)** | [`Klick-Setup.exe`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe) | **Recommended.** Installs to `%LOCALAPPDATA%\Programs\Klick`, registers Start Menu & Windows Installed Apps without admin UAC prompts, and enables automatic self-updates. |
-| **Windows (Portable)** | [`Klick-Windows.zip`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip) | Extract and run `Klick.exe`. Includes a **Setup** button in the header to install into Windows Programs anytime. |
+| **Windows (Installer)** | [`Klick-Setup.exe`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe) | **Recommended.** Installs to `%LOCALAPPDATA%\Programs\Klick`, registers Start Menu & Installed Apps without admin UAC prompts, and enables automatic self-updates. |
+| **Windows (Portable)** | [`Klick-Windows.zip`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip) | Extract and run `Klick.exe`. Click **Setup** in the header anytime to install into Windows Programs. |
 | **macOS** | [`Klick-macOS.zip`](https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip) | Unzip `Klick.app`. Grant **Accessibility** access under *System Settings → Privacy & Security* for global hotkeys and mouse injection. |
-| **Linux (Wayland / Hyprland & X11)** | [`Klick-Linux.zip`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip) | Unzip and run `./Klick`. Works natively on **Hyprland / Wayland** (see one-time permissions below) and **X11 / Xorg** out of the box. |
+| **Linux (Wayland / Hyprland & X11)** | [`Klick-Linux.zip`](https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip) | Unzip and run `./Klick`. Works on **X11 / Xorg** immediately and natively on **Hyprland / Wayland** (see one-time setup below). |
 
 ### Quick Start
 
-1. Download the release package for your OS above.
-2. Launch **Klick** (`Follow Cursor`, `10 ms` / `~100 CPS`, and `F6` work immediately).
-3. Press **`F6`** (or click **START**) to begin; press **`Esc`** or move the cursor to `(0, 0)` to panic-stop anytime.
+1. Download and launch the package for your OS (`Follow Cursor`, `10 ms` / `~100 CPS`, and `F6` work immediately).
+2. Press **`F6`** (or click **START**) to begin—scaling from `1 click/hour` up to `1,000 CPS`.
+3. Press **`Esc`** or fling your pointer to `(0, 0)` at the top-left of your display to panic-stop anytime.
 
-### Linux Wayland & Hyprland Setup
+---
+
+## Security, SmartScreen & FAQ
+
+- **Why does Windows SmartScreen or macOS Gatekeeper show a warning on first launch?**
+  Indie open-source apps without a paid commercial code-signing certificate show an "unrecognized app" prompt while building reputation. On Windows, click **More info** → **Run anyway**. On macOS, right-click `Klick.app` → **Open** (or allow in *System Settings → Privacy & Security*). Every official download is compiled transparently from source by [GitHub Actions](https://github.com/efeartn/Klick/actions).
+- **How are updates verified?**
+  Klick checks GitHub Releases over HTTPS, previews `"What's New"` release notes, verifies exact byte length and **`SHA-256`** digest, and swaps Windows updates cleanly with rollback protection.
+- **Where should I use (and not use) Klick?**
+  Klick is built for idle/incremental/sandbox games, repetitive desktop workflows, UI testing, and reducing clicking strain. Do not use any auto-clicker in competitive multiplayer games protected by kernel anti-cheat.
+
+---
+
+## Linux Wayland & Hyprland Setup
 
 Wayland isolates display clients from reading global keys or injecting synthetic clicks directly, so Klick uses Linux kernel `/dev/uinput` + `evdev` (plus direct **Hyprland socket IPC** for multi-monitor bounds and exact `Fixed XY` cursor moves):
 
@@ -104,7 +139,7 @@ Wayland isolates display clients from reading global keys or injecting synthetic
 
 ---
 
-## Presets & Engine Architecture
+## Built-in Presets & Under the Hood
 
 ### Built-in Presets
 
@@ -115,13 +150,13 @@ Wayland isolates display clients from reading global keys or injecting synthetic
 | **Humanized** | `12 CPS` | Keeps current mode | `Left · 1x · Infinite` | `±15 % σ` jitter, `18–42 ms` hold duty, `±2 px` spread |
 | **Custom** | User-defined (`ms` / `sec` / `min` / `CPS`) | `Follow Cursor` or `Fixed XY` | `Left` / `Right` / `Middle` · `1x` / `2x` · `Infinite` / `Fixed` / `Timer` | Optional |
 
-### Precision Timing & Cross-Platform Backends
-- **Windows:** Pre-built Win32 `SendInput` structs, RAII `timeBeginPeriod(1)` 1 ms multimedia timer, and low-level `WH_KEYBOARD_LL` + on-demand `WH_MOUSE_LL` (`Mouse4`/`Mouse5`) hooks.
+You can also export/import JSON profiles, switch presets from the header toolbar, or launch directly into one via `--profile <Preset|File.json>`.
+
+### Precision Timing & Native Backends
+- **Windows:** Pre-built Win32 `SendInput` structs, RAII `timeBeginPeriod(1)` 1 ms multimedia timer, and low-level `WH_KEYBOARD_LL` (zero-allocation fast-path) + on-demand `WH_MOUSE_LL` (`Mouse4`/`Mouse5`) hooks.
 - **macOS:** Direct CoreGraphics (`CGEventCreateMouseEvent`, `CGEventPost`, `CGEventTapCreate`) with multi-monitor `CGDisplayBounds`.
 - **Linux:** Automatic runtime selection between native Wayland (`uinput` + `evdev` + Hyprland IPC) and X11 (`XTest` + `RECORD`).
 - **Guaranteed Button Release:** Stopping mid-hold, pressing `Esc`, or exiting always emits `mouseUp` so buttons never stick.
-- **Anchored Humanizer Spread:** Gaussian interval jitter, triangular hold duty, and zero-drift disk **Spread (`± px`)** work in both **Follow Cursor** (even via relative deltas on Wayland) and **Fixed XY**.
-- **Verified In-App Auto-Updater:** Checks GitHub Releases via `ureq` + `rustls`, displays `"What's New"` release notes, verifies byte size + **`SHA-256`** digest, and applies rollback-safe Windows updates automatically.
 
 ---
 
@@ -141,16 +176,15 @@ On Debian/Ubuntu Linux, install the X11 & OpenGL development headers first:
 sudo apt-get install -y libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
 ```
 
-Run unit tests and headless CLI checks:
+Run unit tests and headless smoke checks:
 
 ```bash
 cargo test
 cargo run --release -- --smoke-test
 ```
 
----
-
-## Project Layout
+<details>
+<summary>Project Layout</summary>
 
 ```text
 Klick/
@@ -176,13 +210,15 @@ Klick/
 │       ├── theme.rs            # Carbon & Precision Emerald dark/light tokens & fonts
 │       └── widgets.rs          # Segmented pills, keycap button, toggle switch, numeric fields
 ├── assets/                     # App icons (.ico, .icns, .png, .svg)
-├── docs/screenshots/           # Dark, light, Windows setup, and updater previews
+├── docs/                       # GitHub Pages landing page, social-preview.png & screenshots
 ├── installer/Klick.iss         # Inno Setup 6 script for Klick-Setup.exe
 ├── Cargo.toml                  # Crate manifest and release optimization profile
 ├── build.rs                    # Windows resource & icon embedding
 ├── CHANGELOG.md
 └── CONTRIBUTING.md
 ```
+
+</details>
 
 ---
 

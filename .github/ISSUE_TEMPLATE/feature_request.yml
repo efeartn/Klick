@@ -1,0 +1,20 @@
+name: Feature Request
+description: Suggest an enhancement or improvement for Klick
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case / Problem Statement
+      description: What workflow or problem would this improvement help with?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Feature
+      description: Describe how you envision this working in Klick.
+    validations:
+      required: true
