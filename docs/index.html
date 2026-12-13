@@ -1,1055 +1,172 @@
-<!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<!doctype html>
+<html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Klick — Fast, Clean, Ad-Free Auto-Clicker for Windows, macOS &amp; Linux</title>
-  <meta
-    name="description"
-    content="Fast, clean, open-source desktop auto-clicker for Windows, macOS, and Linux (Wayland &amp; X11). Features natural Humanizer timing, multi-point click sequences, compact Mini-HUD, and instant panic failsafes."
-  />
-  <link rel="canonical" href="https://efeartn.github.io/Klick/" />
-  <link rel="icon" type="image/png" href="icon.png" />
-
-  <meta property="og:title" content="Klick — Fast, Clean, Ad-Free Auto-Clicker for Windows, macOS &amp; Linux" />
-  <meta
-    property="og:description"
-    content="Modern ~5 MB open-source Rust auto-clicker with Humanizer timing, multi-point sequences, Mini-HUD, and built-in panic failsafes."
-  />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://efeartn.github.io/Klick/" />
-  <meta property="og:image" content="https://efeartn.github.io/Klick/social-preview.png" />
-
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Klick — Fast, Clean, Ad-Free Auto-Clicker" />
-  <meta
-    name="twitter:description"
-    content="Open-source desktop auto-clicker for Windows, macOS, and Linux (Wayland &amp; X11). Humanizer, click sequences, Mini-HUD &amp; panic stops."
-  />
-  <meta name="twitter:image" content="https://efeartn.github.io/Klick/social-preview.png" />
-
-  <style>
-    :root,
-    html[data-theme="dark"] {
-      --bg: #0A0B0D;
-      --surface: #121418;
-      --field: #171A20;
-      --border: #22262E;
-      --border-strong: #303642;
-      --hover: #1D2026;
-      --text: #ECEDEF;
-      --text-muted: #949BA6;
-      --text-faint: #5A606B;
-      --accent: #10A37F;
-      --accent-hover: #0E8F6F;
-      --accent-soft: #142923;
-      --warning: #F5A524;
-      --shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
-      --nav-bg: rgba(10, 11, 13, 0.84);
-      --glow: rgba(16, 163, 127, 0.14);
-      color-scheme: dark;
-    }
-
-    html[data-theme="light"] {
-      --bg: #F3F4F6;
-      --surface: #FFFFFF;
-      --field: #EBEDF0;
-      --border: #E2E5EA;
-      --border-strong: #C8CDD6;
-      --hover: #E4E7EC;
-      --text: #111318;
-      --text-muted: #525866;
-      --text-faint: #8E95A2;
-      --accent: #059669;
-      --accent-hover: #047857;
-      --accent-soft: #D1FAE5;
-      --warning: #D97706;
-      --shadow: 0 18px 42px rgba(17, 19, 24, 0.12);
-      --nav-bg: rgba(243, 244, 246, 0.86);
-      --glow: rgba(5, 150, 105, 0.10);
-      color-scheme: light;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    html {
-      scroll-behavior: smooth;
-    }
-
-    body {
-      margin: 0;
-      background:
-        radial-gradient(900px 460px at 78% 6%, var(--glow), transparent 70%),
-        var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
-      line-height: 1.55;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
-
-    code, pre, .mono {
-      font-family: ui-monospace, "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
-    }
-
-    .container {
-      max-width: 1120px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    /* Sticky Navbar */
-    .nav {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      background: var(--nav-bg);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      height: 64px;
-    }
-
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.08rem;
-      letter-spacing: -0.01em;
-    }
-
-    .brand img {
-      width: 28px;
-      height: 28px;
-      border-radius: 7px;
-      display: block;
-    }
-
-    .ver-badge {
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.76rem;
-      font-weight: 600;
-      color: var(--accent);
-      background: var(--accent-soft);
-      border: 1px solid var(--accent);
-      padding: 2px 8px;
-      border-radius: 999px;
-    }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 22px;
-      font-size: 0.92rem;
-      color: var(--text-muted);
-    }
-
-    .nav-links a:hover {
-      color: var(--text);
-    }
-
-    .nav-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.94rem;
-      padding: 11px 18px;
-      border: 1px solid var(--border-strong);
-      background: var(--field);
-      color: var(--text);
-      cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
-    }
-
-    .btn:hover {
-      background: var(--hover);
-      border-color: var(--accent);
-    }
-
-    .btn:active {
-      transform: translateY(1px);
-    }
-
-    .btn-sm {
-      padding: 7px 12px;
-      font-size: 0.84rem;
-      border-radius: 8px;
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #FFFFFF;
-    }
-
-    .btn-primary:hover {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-      color: #FFFFFF;
-    }
-
-    /* Hero */
-    .hero {
-      padding: 58px 0 44px;
-    }
-
-    .hero-grid {
-      display: grid;
-      grid-template-columns: 1.08fr 0.92fr;
-      gap: 44px;
-      align-items: center;
-    }
-
-    .trust-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.82rem;
-      font-weight: 600;
-      color: var(--accent);
-      background: var(--accent-soft);
-      border: 1px solid var(--border-strong);
-      border-radius: 999px;
-      padding: 6px 14px;
-      margin-bottom: 18px;
-    }
-
-    .trust-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--accent);
-      flex-shrink: 0;
-    }
-
-    h1 {
-      margin: 0 0 16px;
-      font-size: clamp(2.1rem, 4.1vw, 3.25rem);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
-      font-weight: 800;
-    }
-
-    .hero-sub {
-      margin: 0 0 26px;
-      color: var(--text-muted);
-      font-size: 1.07rem;
-      max-width: 560px;
-    }
-
-    .hero-ctas {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-
-    .hero-ctas .btn {
-      padding: 13px 22px;
-      font-size: 0.98rem;
-    }
-
-    .trust-line {
-      margin: 0;
-      color: var(--text-faint);
-      font-size: 0.85rem;
-    }
-
-    /* Interactive Screenshot Showcase */
-    .showcase-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 16px;
-      box-shadow: var(--shadow);
-    }
-
-    .segmented {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 4px;
-      background: var(--field);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 4px;
-      margin-bottom: 14px;
-    }
-
-    .seg-btn {
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--text-muted);
-      font-weight: 600;
-      font-size: 0.84rem;
-      padding: 7px 10px;
-      border-radius: 7px;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-    }
-
-    .seg-btn:hover {
-      color: var(--text);
-    }
-
-    .seg-btn[aria-selected="true"] {
-      background: var(--surface);
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-
-    .shot-stage {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      min-height: 430px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 18px;
-      gap: 12px;
-    }
-
-    .shot-stage img {
-      max-width: 100%;
-      height: auto;
-      max-height: 460px;
-      border-radius: 10px;
-      display: block;
-    }
-
-    .shot-caption {
-      font-size: 0.82rem;
-      color: var(--text-muted);
-      text-align: center;
-    }
-
-    /* Sections */
-    section {
-      padding: 54px 0;
-    }
-
-    .sec-head {
-      margin-bottom: 28px;
-    }
-
-    .sec-kicker {
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--accent);
-      margin-bottom: 6px;
-      font-weight: 700;
-    }
-
-    h2 {
-      margin: 0 0 8px;
-      font-size: clamp(1.5rem, 2.5vw, 2rem);
-      letter-spacing: -0.02em;
-    }
-
-    .sec-sub {
-      margin: 0;
-      color: var(--text-muted);
-      max-width: 640px;
-    }
-
-    /* Feature Grid */
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 16px;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px;
-    }
-
-    .card h3 {
-      margin: 0 0 8px;
-      font-size: 1.03rem;
-      letter-spacing: -0.01em;
-    }
-
-    .card p {
-      margin: 0;
-      color: var(--text-muted);
-      font-size: 0.93rem;
-    }
-
-    .card-badge {
-      display: inline-block;
-      font-size: 0.73rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding: 3px 9px;
-      border-radius: 999px;
-      margin-bottom: 10px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid var(--accent);
-    }
-
-    /* Comparison Table */
-    .table-wrap {
-      overflow-x: auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-    }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.93rem;
-    }
-
-    th, td {
-      text-align: left;
-      padding: 13px 16px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    tr:last-child td {
-      border-bottom: none;
-    }
-
-    th {
-      background: var(--field);
-      font-weight: 700;
-      font-size: 0.88rem;
-      color: var(--text);
-    }
-
-    th.col-klick {
-      color: var(--accent);
-    }
-
-    .yes {
-      color: var(--accent);
-      font-weight: 600;
-    }
-
-    .no {
-      color: var(--text-faint);
-    }
-
-    .warn {
-      color: var(--warning);
-      font-weight: 600;
-    }
-
-    /* Download Grid */
-    .grid-4 {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
-    }
-
-    .dl-card {
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 14px;
-    }
-
-    .dl-card .btn {
-      width: 100%;
-    }
-
-    .dl-meta {
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.8rem;
-      color: var(--text-faint);
-      margin-top: 4px;
-    }
-
-    /* Details / Accordions */
-    details {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 18px;
-      margin-top: 14px;
-    }
-
-    summary {
-      cursor: pointer;
-      font-weight: 600;
-      color: var(--text);
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    summary::-webkit-details-marker {
-      display: none;
-    }
-
-    summary::after {
-      content: "+";
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 1.1rem;
-      color: var(--accent);
-      flex-shrink: 0;
-    }
-
-    details[open] summary::after {
-      content: "−";
-    }
-
-    .details-body {
-      margin-top: 12px;
-      color: var(--text-muted);
-      font-size: 0.93rem;
-    }
-
-    pre {
-      background: var(--field);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
-      overflow-x: auto;
-      font-size: 0.85rem;
-      color: var(--text);
-      margin: 10px 0 0;
-    }
-
-    .faq-stack details + details {
-      margin-top: 10px;
-    }
-
-    /* Footer */
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 28px 0 40px;
-      margin-top: 24px;
-      color: var(--text-muted);
-      font-size: 0.9rem;
-    }
-
-    .footer-inner {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    }
-
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 18px;
-    }
-
-    .footer-links a:hover {
-      color: var(--text);
-    }
-
-    @media (max-width: 980px) {
-      .hero-grid,
-      .grid-3 {
-        grid-template-columns: 1fr;
-      }
-      .grid-4 {
-        grid-template-columns: repeat(2, 1fr);
-      }
-      .nav-links {
-        display: none;
-      }
-    }
-
-    @media (max-width: 580px) {
-      .grid-4 {
-        grid-template-columns: 1fr;
-      }
-      .shot-stage {
-        min-height: 320px;
-      }
-    }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Klick — Free auto-clicker for Windows, macOS and Linux</title>
+  <meta name="description" content="Automate repeated clicks with a hotkey, timer or sequence of up to 32 targets. Preview a profile and download Klick, a free open-source desktop auto-clicker.">
+  <link rel="canonical" href="https://efeartn.github.io/Klick/">
+  <link rel="icon" href="icon.png">
+  <meta property="og:title" content="Klick — Free desktop auto-clicker">
+  <meta property="og:description" content="Choose a pace, pick your targets and stop with Esc. Open source for Windows, macOS and Linux.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://efeartn.github.io/Klick/">
+  <meta property="og:image" content="https://efeartn.github.io/Klick/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://efeartn.github.io/Klick/social-preview.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
 </head>
-<body>
-  <header class="nav">
-    <div class="container nav-inner">
-      <a class="brand" href="#top">
-        <img src="icon.png" alt="Klick logo" width="28" height="28" />
-        <span>Klick</span>
-        <span class="ver-badge">v1.2.4</span>
-      </a>
-
-      <nav class="nav-links" aria-label="Primary navigation">
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="icon.png" width="34" height="34" alt="">Klick</a>
+      <nav aria-label="Main">
         <a href="#features">Features</a>
-        <a href="#compare">Compare</a>
-        <a href="#download">Download</a>
-        <a href="#faq">Trust &amp; FAQ</a>
+        <a href="#planner">Profile builder</a>
+        <a href="#download">Downloads</a>
+        <a href="#faq">FAQ</a>
       </nav>
-
-      <div class="nav-actions">
-        <button id="themeToggle" class="btn btn-sm" type="button" aria-label="Toggle dark or light theme">
-          Light Mode
+      <div class="actions">
+        <button id="theme" type="button" hidden aria-label="Switch theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
         </button>
-        <a class="btn btn-sm" href="https://github.com/efeartn/Klick" target="_blank" rel="noopener">
-          GitHub
-        </a>
+        <a class="btn small" href="https://github.com/efeartn/Klick">GitHub ↗</a>
       </div>
     </div>
   </header>
-
-  <main id="top">
+  <main id="main">
     <section class="hero">
-      <div class="container hero-grid">
+      <div class="wrap split">
         <div>
-          <div class="trust-pill">
-            <span class="trust-dot" aria-hidden="true"></span>
-            <span>Open Source (GPL-3.0) · Zero Adware · ~5 MB Native Binary</span>
-          </div>
-          <h1>Fast, clean, ad-free desktop auto-clicking.</h1>
-          <p class="hero-sub">
-            A modern, lightweight auto-clicker for Windows, macOS, and Linux (Wayland &amp; X11).
-            Humanized timing, multi-point click sequences, compact Mini-HUD, and instant panic
-            failsafes—with zero bloat or sketchy installers.
-          </p>
-
-          <div class="hero-ctas">
-            <a
-              id="primaryDownloadBtn"
-              class="btn btn-primary"
-              href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe"
-            >
-              Download for Windows
+          <a class="release" href="https://github.com/efeartn/Klick/releases/latest"><i></i> v1.2.5 <span>Release notes ↗</span></a>
+          <h1>Click on repeat.<br><em>Stop on cue.</em></h1>
+          <p class="lead">Klick is a free, open-source auto-clicker for Windows, macOS and Linux. Follow the cursor or cycle through up to 32 targets at your own pace.</p>
+          <div class="actions ctas">
+            <a class="btn primary" id="download-main" href="#download">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+              <span>Choose a download</span>
             </a>
-            <a class="btn" href="#download">All Platforms &amp; Source</a>
+            <a class="btn" id="secondary" href="#planner">Build a profile</a>
           </div>
-          <p class="trust-line">
-            Free forever · No admin UAC required on Windows · Compiled publicly by GitHub Actions
-          </p>
+          <p class="keys"><kbd>F6</kbd> Start or stop <kbd>Esc</kbd> Panic stop</p>
         </div>
-
-        <div class="showcase-card">
-          <div class="segmented" role="tablist" aria-label="Screenshot preview mode">
-            <button class="seg-btn" type="button" role="tab" aria-selected="true" data-shot="dark">
-              Carbon Dark
-            </button>
-            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-shot="light">
-              Carbon Light
-            </button>
-            <button class="seg-btn" type="button" role="tab" aria-selected="false" data-shot="hud">
-              Mini-HUD
-            </button>
+        <figure>
+          <div class="stage">
+            <a href="screenshots/app-dark.png" id="full" title="View full-size screenshot">
+              <img id="preview" src="screenshots/app-dark.png" alt="Klick in dark mode, ready to follow the cursor at 100 clicks per second" width="595" height="726">
+            </a>
           </div>
-          <div class="shot-stage">
-            <img
-              id="showcaseImg"
-              src="screenshots/app-dark.png"
-              alt="Klick application interface in Carbon Dark mode"
-            />
-            <div id="shotCaption" class="shot-caption">
-              Carbon Dark mode with live CPS sparkline, presets, and one-key F6 trigger.
-            </div>
+          <div class="switch" role="group" aria-label="App screenshots" hidden>
+            <button type="button" data-shot="app-dark" aria-pressed="true">Dark</button>
+            <button type="button" data-shot="app-light" aria-pressed="false">Light</button>
+            <button type="button" data-shot="sequence" aria-pressed="false">Sequence</button>
+            <button type="button" data-shot="mini-hud" aria-pressed="false">Mini-HUD</button>
           </div>
-        </div>
+        </figure>
       </div>
     </section>
-
     <section id="features">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-kicker">Why Klick</div>
-          <h2>Everything annoying about old auto-clickers, fixed.</h2>
-          <p class="sec-sub">
-            Built in pure Rust instead of wrapper frameworks or ad-supported bundles—starts
-            in under 200 ms and sits at zero wakeups while idle.
-          </p>
-        </div>
-
-        <div class="grid-3">
-          <article class="card">
-            <h3>100% Clean &amp; Open Source</h3>
-            <p>
-              Ships as a standalone ~5 MB binary with zero adware, zero telemetry, and zero background
-              bloat. Every line of code is inspectable on GitHub under GPL-3.0.
-            </p>
+      <div class="wrap">
+        <p class="eyebrow">How it works</p>
+        <h2>Set up your first run</h2>
+        <div class="steps">
+          <article>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg>
+            <h3>Pick a target</h3>
+            <p>Choose Follow Cursor, or use Fixed XY and Pick to set a location. Add points with + to visit them in order.</p>
           </article>
-
-          <article class="card">
-            <h3>Natural Humanizer</h3>
-            <p>
-              Add Gaussian interval jitter, triangular hold-duty timing, and zero-drift pixel
-              spread so automated clicking feels natural instead of robotic.
-            </p>
+          <article>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+            <h3>Choose the rhythm</h3>
+            <p>Set an interval or a rate. Use Fixed for a count and Timer for a time limit. Humanizer can vary the timing, hold and position.</p>
           </article>
-
-          <article class="card">
-            <h3>Multi-Point Sequences &amp; Timers</h3>
-            <p>
-              Pick up to 32 screen coordinates with a fullscreen crosshair picker, stop after an exact
-              click count, or auto-stop via timers from 0.1 sec up to 24 hr.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Compact Always-On-Top Mini-HUD</h3>
-            <p>
-              Collapse the window into a slim floating bar showing live CPS, run progress, and
-              active <code>#N/M</code> sequence step without blocking your workspace.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Panic Failsafes Built In</h3>
-            <p>
-              Press <code>Esc</code> or fling your cursor to the top-left <code>(0, 0)</code> corner
-              to stop immediately. Mid-hold stops always release the mouse button cleanly, with a
-              2-second arming countdown in Follow Cursor mode.
-            </p>
-          </article>
-
-          <article class="card">
-            <h3>Native Windows, macOS &amp; Linux</h3>
-            <p>
-              First-class Wayland (Hyprland + <code>uinput</code>) and X11 support, Mouse4/Mouse5
-              side-button triggers, Win/Alt drag-resize on Windows, and SHA-256 verified updates.
-            </p>
+          <article>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20m-7 7h3"/></svg>
+            <h3>Start and monitor</h3>
+            <p>In Follow Cursor, Start gives you two seconds to move. F6 starts immediately. Switch to Mini-HUD to keep live speed and progress in view.</p>
           </article>
         </div>
       </div>
     </section>
-
-    <section id="compare">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-kicker">Comparison</div>
-          <h2>How Klick stacks up</h2>
-          <p class="sec-sub">
-            Practical desktop ergonomics without giving up low-level speed or cross-platform support.
-          </p>
+    <section id="planner">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Profile builder</p>
+          <h2>Plan a fixed run</h2>
+          <p>Try a few settings here. The preview calculates clicks locally and never moves your mouse.</p>
+          <p>Save the JSON and open it with <code>Klick --profile klick.json</code>, or paste it into the app’s profile dialog. Review your settings before you start.</p>
         </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th class="col-klick">Klick</th>
-                <th>Legacy Windows Clickers</th>
-                <th>DIY Scripts (AHK / ydotool)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>100% open source &amp; zero adware</td>
-                <td class="yes">Yes (GPL-3.0, public CI)</td>
-                <td class="warn">Closed source / sketchy mirrors</td>
-                <td class="yes">Depends on setup</td>
-              </tr>
-              <tr>
-                <td>Windows, macOS &amp; Linux (Wayland + X11)</td>
-                <td class="yes">Yes, all three natively</td>
-                <td class="no">Windows only</td>
-                <td class="warn">OS-specific rewrites</td>
-              </tr>
-              <tr>
-                <td>Modern Dark/Light UI + Mini-HUD</td>
-                <td class="yes">Yes + live CPS telemetry</td>
-                <td class="no">Dated fixed dialogs</td>
-                <td class="no">CLI / manual scripting</td>
-              </tr>
-              <tr>
-                <td>Humanizer timing jitter &amp; spread</td>
-                <td class="yes">Built-in sliders &amp; preset</td>
-                <td class="no">Basic fixed delay only</td>
-                <td class="warn">Must code math yourself</td>
-              </tr>
-              <tr>
-                <td>Multi-point click sequences (up to 32)</td>
-                <td class="yes">Visual crosshair picker</td>
-                <td class="no">Single coordinate only</td>
-                <td class="warn">Manual coordinate editing</td>
-              </tr>
-              <tr>
-                <td>Built-in panic failsafes &amp; release guard</td>
-                <td class="yes">Esc, corner (0, 0), auto-release</td>
-                <td class="warn">Hotkey only; clicks can lock UI</td>
-                <td class="warn">Must wire manually</td>
-              </tr>
-              <tr>
-                <td>Ready in 10 seconds with no coding</td>
-                <td class="yes">Download, launch, press F6</td>
-                <td class="yes">Simple UI</td>
-                <td class="no">Requires scripting</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section id="download">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-kicker">Download v1.2.4</div>
-          <h2>Pick your platform</h2>
-          <p class="sec-sub">
-            All official packages are built directly from this repository on GitHub Actions.
-          </p>
-        </div>
-
-        <div class="grid-4">
-          <article class="card dl-card">
-            <div>
-              <span class="card-badge">Recommended</span>
-              <h3>Windows Installer</h3>
-              <p>
-                Installs per-user without admin UAC, adds Start Menu entry, and enables automatic
-                in-app updates.
-              </p>
-              <div class="dl-meta">Klick-Setup.exe</div>
-            </div>
-            <a
-              class="btn btn-primary"
-              href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe"
-            >
-              Download Setup
-            </a>
-          </article>
-
-          <article class="card dl-card">
-            <div>
-              <h3>Windows Portable</h3>
-              <p>
-                Zero-install archive—extract and run <code>Klick.exe</code> directly, or click
-                <strong>Setup</strong> anytime.
-              </p>
-              <div class="dl-meta">Klick-Windows.zip</div>
-            </div>
-            <a
-              class="btn"
-              href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip"
-            >
-              Download Portable
-            </a>
-          </article>
-
-          <article class="card dl-card">
-            <div>
-              <h3>macOS</h3>
-              <p>
-                Unzip <code>Klick.app</code> and grant <em>Accessibility</em> permission in System
-                Settings for hotkeys &amp; clicks.
-              </p>
-              <div class="dl-meta">Klick-macOS.zip</div>
-            </div>
-            <a
-              class="btn"
-              href="https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip"
-            >
-              Download macOS
-            </a>
-          </article>
-
-          <article class="card dl-card">
-            <div>
-              <h3>Linux (Wayland &amp; X11)</h3>
-              <p>
-                Unzip and run <code>./Klick</code>. Works on X11 out of the box and natively on
-                Wayland / Hyprland.
-              </p>
-              <div class="dl-meta">Klick-Linux.zip</div>
-            </div>
-            <a
-              class="btn"
-              href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip"
-            >
-              Download Linux
-            </a>
-          </article>
-        </div>
-
-        <details>
-          <summary>Linux Wayland / Hyprland one-time permission setup (3 commands)</summary>
-          <div class="details-body">
-            Wayland isolates windows from reading global hotkeys or injecting synthetic mouse clicks.
-            Grant your user access to <code>input</code> events and <code>/dev/uinput</code> once, then
-            log out and log back in:
-<pre><code>sudo usermod -aG input "$USER"
-echo 'KERNEL=="uinput", GROUP="input", MODE="0660"' | sudo tee /etc/udev/rules.d/99-klick.rules
-sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger /dev/uinput</code></pre>
+        <form id="builder" hidden>
+          <div class="inputs">
+            <label>Interval (ms)<input type="number" name="interval" min="1" max="3600000" value="500" required></label>
+            <label>Repeat count<input type="number" name="count" min="1" max="10000000" value="5" required></label>
           </div>
-        </details>
+          <label>Action<select name="action"><option value="single">Single click</option><option value="double">Double click</option></select></label>
+          <output aria-live="polite"></output>
+          <button class="btn primary" type="submit">Save profile (.json)</button>
+          <small>Left button · Follow Cursor · Humanizer off</small>
+        </form>
+        <noscript>Enable JavaScript for the builder or use the <a href="https://github.com/efeartn/Klick#profiles">JSON example in the README</a>.</noscript>
       </div>
     </section>
-
-    <section id="faq">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-kicker">Transparency &amp; FAQ</div>
-          <h2>Built for trust, not surprises</h2>
+    <section id="download">
+      <div class="wrap">
+        <p class="eyebrow">Official downloads</p>
+        <h2>Get Klick for your desktop</h2>
+        <p>Built from tagged source on <a href="https://github.com/efeartn/Klick/actions/workflows/build.yml">GitHub Actions</a>. View <a href="https://github.com/efeartn/Klick/releases/latest">release notes and source archives</a>.</p>
+        <div class="packages">
+          <a id="windows" href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe">
+            <strong>Windows installer</strong><span>Install for your user with a Start menu shortcut.</span><code>Klick-Setup.exe</code>
+          </a>
+          <a href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip">
+            <strong>Windows portable</strong><span>Extract the archive and launch Klick.exe directly.</span><code>Klick-Windows.zip</code>
+          </a>
+          <a id="macos" href="https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip">
+            <strong>macOS</strong><span>Extract Klick.app and enable Accessibility for global controls.</span><code>Klick-macOS.zip</code>
+          </a>
+          <a id="linux" href="https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip">
+            <strong>Linux</strong><span>Extract and run ./Klick. Check Wayland permissions below.</span><code>Klick-Linux.zip</code>
+          </a>
         </div>
-
-        <div class="faq-stack">
+      </div>
+    </section>
+    <section id="faq">
+      <div class="wrap split">
+        <div><p class="eyebrow">FAQ</p><h2>Help and setup</h2><p><a href="https://github.com/efeartn/Klick#readme">Read the guide ↗</a></p></div>
+        <div>
           <details open>
-            <summary>Why does Windows SmartScreen or macOS warn on first launch?</summary>
-            <div class="details-body">
-              Independent open-source apps without paid commercial code-signing certificates often
-              trigger SmartScreen ("Windows protected your PC") or macOS Gatekeeper on first run.
-              On Windows, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>. On
-              macOS, right-click <code>Klick.app</code> &rarr; <strong>Open</strong>, or allow it
-              under <em>System Settings &rarr; Privacy &amp; Security</em>. Every official release binary
-              is compiled publicly from source on
-              <a href="https://github.com/efeartn/Klick/actions" style="color: var(--accent); text-decoration: underline;" target="_blank" rel="noopener">GitHub Actions</a>.
-            </div>
+            <summary>How do I stop a run?</summary>
+            <p>Press Esc or click Stop. In Toggle mode, press your hotkey again. In Hold mode, release it. Klick also checks the top-left corner when pointer tracking is available and your targets are clear of that corner.</p>
           </details>
-
           <details>
-            <summary>How can I verify Klick contains zero adware or hidden telemetry?</summary>
-            <div class="details-body">
-              All Rust source code is public under GPL-3.0, releases are built transparently in CI
-              from tagged commits, and the built-in updater verifies GitHub Release downloads by exact
-              byte size and <strong>SHA-256</strong> digest before applying updates.
-            </div>
+            <summary>Why does one repeat produce two clicks?</summary>
+            <p>Each repeat is one action. With 2x selected, five repeats send ten clicks. A timer or manual stop can interrupt a pair.</p>
           </details>
-
           <details>
-            <summary>What happens if clicking goes too fast and I need to stop immediately?</summary>
-            <div class="details-body">
-              Press <code>Esc</code>, press your trigger hotkey (<code>F6</code> by default), or slam
-              your mouse to the top-left <code>(0, 0)</code> screen corner. Klick also starts with a
-              2-second cancellable countdown when clicking <strong>START</strong> in Follow Cursor mode
-              and always guarantees a clean <code>mouseUp</code> event so buttons never stay stuck.
-            </div>
+            <summary>What does Linux require?</summary>
+            <p>X11 uses XTest and RECORD. On Wayland, clicks require access to /dev/uinput and hotkeys read input events. See the <a href="https://github.com/efeartn/Klick#linux-setup">Linux setup guide</a> for permissions and Hyprland support.</p>
           </details>
-
           <details>
-            <summary>Where is Klick appropriate to use?</summary>
-            <div class="details-body">
-              Klick is ideal for incremental/idle/sandbox games, repetitive desktop workflows, QA UI
-              testing, and reducing repetitive-strain clicking fatigue. Do not use any auto-clicker in
-              competitive multiplayer games with kernel anti-cheat systems.
-            </div>
+            <summary>Why might my system warn about the app?</summary>
+            <p>The release builds are unsigned. Check the repository, build logs and file digest on GitHub before opening any download. You can also <a href="https://github.com/efeartn/Klick#build-from-source">build from source</a>.</p>
+          </details>
+          <details>
+            <summary>What stays on my device?</summary>
+            <p>Settings and click counters stay local. Klick contacts GitHub for release checks and downloads. The website remembers your theme in this browser.</p>
           </details>
         </div>
       </div>
     </section>
   </main>
-
   <footer>
-    <div class="container footer-inner">
-      <div>
-        <strong>Klick</strong> &middot; Native Rust Desktop Auto-Clicker &middot; GPL-3.0
-      </div>
-      <div class="footer-links">
-        <a href="https://github.com/efeartn/Klick" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/efeartn/Klick/releases/latest" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/efeartn/Klick/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
-        <a href="https://github.com/efeartn/Klick/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
-        <a href="https://github.com/efeartn/Klick/issues" target="_blank" rel="noopener">Report an Issue</a>
-      </div>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="icon.png" width="28" height="28" alt="">Klick</a>
+      <a href="https://github.com/efeartn/Klick/blob/main/LICENSE">GPL-3.0</a>
+      <a href="https://github.com/efeartn/Klick/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/efeartn/Klick/issues">Report an issue ↗</a>
     </div>
   </footer>
-
-  <script>
-    (function () {
-      var shots = {
-        dark: {
-          src: "screenshots/app-dark.png",
-          alt: "Klick application interface in Carbon Dark mode",
-          caption: "Carbon Dark mode with live CPS sparkline, presets, and one-key F6 trigger."
-        },
-        light: {
-          src: "screenshots/app-light.png",
-          alt: "Klick application interface in Carbon Light mode",
-          caption: "Crisp Carbon Light mode tailored for bright workspaces."
-        },
-        hud: {
-          src: "screenshots/mini-hud.png",
-          alt: "Klick compact Mini-HUD floating bar",
-          caption: "Compact always-on-top Mini-HUD bar with live CPS, status pill, and expand toggle."
-        }
-      };
-
-      var activeShot = "dark";
-      var tabs = document.querySelectorAll(".seg-btn[data-shot]");
-      var img = document.getElementById("showcaseImg");
-      var cap = document.getElementById("shotCaption");
-
-      function selectShot(key) {
-        if (!shots[key]) return;
-        activeShot = key;
-        img.src = shots[key].src;
-        img.alt = shots[key].alt;
-        cap.textContent = shots[key].caption;
-        tabs.forEach(function (btn) {
-          btn.setAttribute("aria-selected", btn.getAttribute("data-shot") === key ? "true" : "false");
-        });
-      }
-
-      tabs.forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          selectShot(btn.getAttribute("data-shot"));
-        });
-      });
-
-      var root = document.documentElement;
-      var toggle = document.getElementById("themeToggle");
-      function applyTheme(theme) {
-        root.setAttribute("data-theme", theme);
-        toggle.textContent = theme === "dark" ? "Light Mode" : "Dark Mode";
-        if (activeShot !== "hud") {
-          selectShot(theme === "dark" ? "dark" : "light");
-        }
-      }
-
-      toggle.addEventListener("click", function () {
-        var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
-        applyTheme(next);
-      });
-
-      // OS-aware primary CTA default
-      var primaryBtn = document.getElementById("primaryDownloadBtn");
-      var ua = (navigator.userAgent || "").toLowerCase();
-      var base = "https://github.com/efeartn/Klick/releases/latest/download/";
-      if (ua.indexOf("mac") !== -1) {
-        primaryBtn.textContent = "Download for macOS";
-        primaryBtn.href = base + "Klick-macOS.zip";
-      } else if (ua.indexOf("linux") !== -1 && ua.indexOf("android") === -1) {
-        primaryBtn.textContent = "Download for Linux";
-        primaryBtn.href = base + "Klick-Linux.zip";
-      } else {
-        primaryBtn.textContent = "Download for Windows";
-        primaryBtn.href = base + "Klick-Setup.exe";
-      }
-    })();
-  </script>
 </body>
 </html>

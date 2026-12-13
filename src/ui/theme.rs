@@ -43,20 +43,20 @@ impl Palette {
         border: Color32::from_rgb(0x22, 0x26, 0x2E),
         border_strong: Color32::from_rgb(0x30, 0x36, 0x42),
         hover: Color32::from_rgb(0x1D, 0x20, 0x26),
-        seg_selected: Color32::from_rgb(0x26, 0x2B, 0x35),
-        seg_selected_hover: Color32::from_rgb(0x2E, 0x34, 0x40),
+        seg_selected: Color32::from_rgb(0x17, 0x37, 0x2F),
+        seg_selected_hover: Color32::from_rgb(0x1D, 0x49, 0x3D),
         switch_track: Color32::from_rgb(0x2B, 0x31, 0x3C),
         switch_thumb: Color32::from_rgb(0xF3, 0xF4, 0xF6),
         text: Color32::from_rgb(0xEC, 0xED, 0xEF),
-        text_muted: Color32::from_rgb(0x94, 0x9B, 0xA6),
-        text_faint: Color32::from_rgb(0x5A, 0x60, 0x6B),
-        text_on_accent: Color32::WHITE,
-        accent: Color32::from_rgb(0x10, 0xA3, 0x7F),
-        accent_hover: Color32::from_rgb(0x0E, 0x8F, 0x6F),
+        text_muted: Color32::from_rgb(0xB7, 0xC1, 0xCF),
+        text_faint: Color32::from_rgb(0x92, 0x9D, 0xAE),
+        text_on_accent: Color32::from_rgb(0x08, 0x19, 0x16),
+        accent: Color32::from_rgb(0x42, 0xE0, 0xB0),
+        accent_hover: Color32::from_rgb(0x70, 0xED, 0xC7),
         accent_soft: Color32::from_rgb(0x14, 0x29, 0x23),
-        danger: Color32::from_rgb(0xE5, 0x48, 0x4D),
-        danger_hover: Color32::from_rgb(0xF0, 0x6A, 0x6E),
-        success: Color32::from_rgb(0x10, 0xB9, 0x81),
+        danger: Color32::from_rgb(0xFF, 0x77, 0x7D),
+        danger_hover: Color32::from_rgb(0xFF, 0x96, 0x9A),
+        success: Color32::from_rgb(0x44, 0xDC, 0xAC),
         success_soft: Color32::from_rgb(0x0D, 0x24, 0x1C),
         warning: Color32::from_rgb(0xF5, 0xA5, 0x24),
     };
@@ -70,20 +70,20 @@ impl Palette {
         border: Color32::from_rgb(0xE2, 0xE5, 0xEA),
         border_strong: Color32::from_rgb(0xC8, 0xCD, 0xD6),
         hover: Color32::from_rgb(0xE4, 0xE7, 0xEC),
-        seg_selected: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-        seg_selected_hover: Color32::from_rgb(0xF9, 0xFA, 0xFB),
+        seg_selected: Color32::from_rgb(0xF3, 0xFF, 0xFA),
+        seg_selected_hover: Color32::from_rgb(0xDF, 0xF6, 0xEE),
         switch_track: Color32::from_rgb(0xC2, 0xC8, 0xD1),
         switch_thumb: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         text: Color32::from_rgb(0x11, 0x13, 0x18),
-        text_muted: Color32::from_rgb(0x52, 0x58, 0x66),
-        text_faint: Color32::from_rgb(0x8E, 0x95, 0xA2),
+        text_muted: Color32::from_rgb(0x43, 0x51, 0x67),
+        text_faint: Color32::from_rgb(0x62, 0x6D, 0x7E),
         text_on_accent: Color32::WHITE,
-        accent: Color32::from_rgb(0x05, 0x96, 0x69),
-        accent_hover: Color32::from_rgb(0x04, 0x78, 0x57),
+        accent: Color32::from_rgb(0x04, 0x74, 0x58),
+        accent_hover: Color32::from_rgb(0x04, 0x5D, 0x49),
         accent_soft: Color32::from_rgb(0xD1, 0xFA, 0xE5),
         danger: Color32::from_rgb(0xDC, 0x26, 0x26),
         danger_hover: Color32::from_rgb(0xB9, 0x1C, 0x1C),
-        success: Color32::from_rgb(0x05, 0x96, 0x69),
+        success: Color32::from_rgb(0x04, 0x74, 0x58),
         success_soft: Color32::from_rgb(0xEC, 0xFD, 0xF5),
         warning: Color32::from_rgb(0xD9, 0x77, 0x06),
     };
@@ -249,9 +249,10 @@ pub fn install_native_fonts(ctx: &egui::Context) {
     let mut has_mono = false;
     if let Some(bytes) = first_existing_font(mono_candidates) {
         has_mono = true;
-        fonts
-            .font_data
-            .insert("klick_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "klick_mono".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
             fam.insert(0, "klick_mono".to_owned());
         }

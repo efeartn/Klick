@@ -24,18 +24,18 @@ use crate::core::sound::play_cue;
 use crate::core::system::startup_warnings;
 use crate::core::updater::{self, ReleaseInfo};
 use crate::core::validation::{
-    allow_float, allow_int, allow_uint, effective_rate_hint_ex, fmt_number, fmt_with_commas,
-    parse_float, parse_int, sanitize_speed, to_interval_ms,
+    allow_float, allow_int, allow_uint, display_speed, effective_rate_hint, fmt_number,
+    fmt_with_commas, parse_float, parse_int, sanitize_speed, to_interval_ms,
 };
 use crate::meta::{APP_EXE, APP_NAME, SETUP_EXE, VERSION, VERSION_TAG};
 use crate::ui::icons::HeaderIconKind;
 use crate::ui::picker::{CoordinatePicker, PickerOutcome};
-use crate::ui::theme::{apply_visuals, install_native_fonts, system_prefers_dark, Palette};
+use crate::ui::theme::{apply_visuals, install_native_fonts, Palette};
 use crate::ui::widgets::{
     accent_button, card_frame, compact_icon_button, cps_sparkline, ghost_button,
-    header_icon_button, keycap_button, number_field, row_label, section_title,
-    segmented_control, status_pill, toggle_switch, warning_button, FieldAction, StatusPillState,
-    CONTROL_H, WINDOW_WIDTH,
+    header_icon_button, keycap_button, number_field, row_label, section_title, segmented_control,
+    status_pill, toggle_switch, warning_button, FieldAction, StatusPillState, CONTROL_H,
+    WINDOW_WIDTH,
 };
 
 const STARTUP_UPDATE_DELAY_MS: u64 = 600;
@@ -322,6 +322,19 @@ pub struct KlickApp {
     screenshot_requested: bool,
 }
 
+#[derive(Clone, Copy, Hash)]
+enum Field {
+    Speed,
+    Count,
+    Duration,
+    X,
+    Y,
+    Jitter,
+    Spread,
+    HoldMin,
+    HoldMax,
+}
+
 impl KlickApp {
     pub fn new(cc: &eframe::CreationContext<'_>, opts: StartupOptions) -> Self {
         install_native_fonts(&cc.egui_ctx);
@@ -359,18 +372,19 @@ impl KlickApp {
 
         let pal = Palette::for_mode(&config.theme, &cc.egui_ctx);
         apply_visuals(&cc.egui_ctx, pal);
-        cc.egui_ctx.send_viewport_cmd(ViewportCommand::SetTheme(
-            if pal.is_dark {
+        cc.egui_ctx
+            .send_viewport_cmd(ViewportCommand::SetTheme(if pal.is_dark {
                 SystemTheme::Dark
             } else {
                 SystemTheme::Light
-            },
-        ));
+            }));
         if mini_hud {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             cc.egui_ctx
-                .send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(MIN_HUD_W, MIN_HUD_H)));
+                .send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+                    MIN_HUD_W, MIN_HUD_H,
+                )));
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 56.0)));
         } else if config.always_on_top {
@@ -378,9 +392,10 @@ impl KlickApp {
                 .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         }
 
-        let logo_texture = opts
-            .logo_image
-            .map(|img| cc.egui_ctx.load_texture("klick_logo", img, egui::TextureOptions::LINEAR));
+        let logo_texture = opts.logo_image.map(|img| {
+            cc.egui_ctx
+                .load_texture("klick_logo", img, egui::TextureOptions::LINEAR)
+        });
         let (events_tx, events_rx) = mpsc::channel();
 
         let backend: Arc<dyn InputBackend> = Arc::from(create_native_backend());
@@ -419,7 +434,9 @@ impl KlickApp {
                 egui_for_hk.request_repaint();
             }),
         );
-        hotkeys.start();
+        if opts.screenshot_out.is_none() {
+            hotkeys.start();
+        }
 
         let modal = match opts.preview_dialog.as_deref() {
             Some("setup") => Some(ModalDialog::SetupPrompt {
@@ -433,7 +450,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Restored the classic high-contrast Klick cursor icon\n- Fixed Windows AltSnap / Win+Alt drag-move & 9-zone resize support\n- Faster startup, lower CPU usage, Escape revert & UI polish".to_string(),
+                    notes: "### Highlights\n- Timers now end long holds on time\n- Clearer rate and double-click previews\n- Higher contrast in both themes".to_string(),
                     assets: vec![],
                 };
                 let formatted_notes = updater::format_release_notes(&release.notes);
@@ -557,15 +574,20 @@ impl KlickApp {
         self.duration_buf = fmt_number(s.duration_value);
         self.x_buf = s.fixed_x.to_string();
         self.y_buf = s.fixed_y.to_string();
-        self.jitter_buf = fmt_number(s.jitter_pct);
-        self.pos_jitter_buf = s.pos_jitter_px.to_string();
-        self.hold_min_buf = fmt_number(s.hold_min_ms);
-        self.hold_max_buf = fmt_number(s.hold_max_ms);
+        self.sync_humanizer();
         self.speed_err = None;
         self.repeat_err = None;
         self.duration_err = None;
         self.coords_err = None;
         self.human_err = None;
+    }
+
+    fn sync_humanizer(&mut self) {
+        let s = &self.config.settings;
+        self.jitter_buf = fmt_number(s.jitter_pct);
+        self.pos_jitter_buf = s.pos_jitter_px.to_string();
+        self.hold_min_buf = fmt_number(s.hold_min_ms);
+        self.hold_max_buf = fmt_number(s.hold_max_ms);
     }
 
     fn commit_all_fields(&mut self) {
@@ -666,10 +688,105 @@ impl KlickApp {
             if changed {
                 self.mark_custom();
             }
-            self.sync_buffers_from_config();
         } else {
             self.human_err = Some(Instant::now() + Duration::from_millis(850));
-            self.sync_buffers_from_config();
+        }
+        self.sync_humanizer();
+    }
+
+    fn edit_number(&mut self, ui: &mut Ui, p: &Palette, field: Field, width: f32, editable: bool) {
+        enum Number {
+            Decimal(f64, f64, f64),
+            Integer(i32, i32, i32),
+        }
+        use Number::*;
+        let s = &self.config.settings;
+        let (buf, error, number) = match field {
+            Field::Speed => (
+                &mut self.speed_buf,
+                &mut self.speed_err,
+                Decimal(s.speed_value, 0.0001, 3_600_000.0),
+            ),
+            Field::Count => (
+                &mut self.repeat_buf,
+                &mut self.repeat_err,
+                Integer(s.repeat_count as i32, 1, 10_000_000),
+            ),
+            Field::Duration => (
+                &mut self.duration_buf,
+                &mut self.duration_err,
+                Decimal(
+                    s.duration_value,
+                    0.1,
+                    max_duration_for_unit(&s.duration_unit),
+                ),
+            ),
+            Field::X => (
+                &mut self.x_buf,
+                &mut self.coords_err,
+                Integer(s.fixed_x, -32768, 32767),
+            ),
+            Field::Y => (
+                &mut self.y_buf,
+                &mut self.coords_err,
+                Integer(s.fixed_y, -32768, 32767),
+            ),
+            Field::Jitter => (
+                &mut self.jitter_buf,
+                &mut self.human_err,
+                Decimal(s.jitter_pct, 0.0, 80.0),
+            ),
+            Field::Spread => (
+                &mut self.pos_jitter_buf,
+                &mut self.human_err,
+                Integer(s.pos_jitter_px, 0, 50),
+            ),
+            Field::HoldMin => (
+                &mut self.hold_min_buf,
+                &mut self.human_err,
+                Decimal(s.hold_min_ms, 0.0, 500.0),
+            ),
+            Field::HoldMax => (
+                &mut self.hold_max_buf,
+                &mut self.human_err,
+                Decimal(s.hold_max_ms, 0.0, 500.0),
+            ),
+        };
+        let filter: fn(&str) -> bool = match number {
+            Decimal(..) => allow_float,
+            Integer(_, min, _) if min < 0 => allow_int,
+            Integer(..) => allow_uint,
+        };
+        let (resp, action, step) = number_field(ui, p, field, buf, width, filter, editable, *error);
+        self.any_field_focused |= resp.has_focus();
+        if editable && resp.hovered() {
+            resp.on_hover_text(
+                "Up/Down to adjust · Shift for 10 steps · Enter to apply · Esc to revert",
+            );
+        }
+        if action == FieldAction::Revert {
+            *error = None;
+            *buf = match number {
+                Decimal(value, ..) => fmt_number(value),
+                Integer(value, ..) => value.to_string(),
+            };
+            return;
+        }
+        if step != 0 {
+            match number {
+                Decimal(value, min, max) => Self::step_float_buf(buf, value, step, min, max),
+                Integer(value, min, max) => Self::step_int_buf(buf, value, step, min, max),
+            }
+        } else if action != FieldAction::Commit {
+            return;
+        }
+        *error = None;
+        match field {
+            Field::Speed => self.commit_speed(),
+            Field::Count => self.commit_repeat(),
+            Field::Duration => self.commit_duration(),
+            Field::X | Field::Y => self.commit_coords(),
+            _ => self.commit_humanizer(),
         }
     }
 
@@ -686,16 +803,21 @@ impl KlickApp {
         } else {
             1.0
         };
-        let next = ((cur + (delta as f64) * step_unit).clamp(min, max) * 10_000.0).round() / 10_000.0;
+        let next =
+            ((cur + (delta as f64) * step_unit).clamp(min, max) * 10_000.0).round() / 10_000.0;
         *buf = fmt_number(next);
+    }
+
+    fn save_config(&self) {
+        if !self.preview_mode {
+            let _ = self.config.save();
+        }
     }
 
     fn mark_custom(&mut self) {
         self.config.profile = "Custom".to_string();
-        self.config.custom = self.config.settings.clone();
-        if !self.preview_mode {
-            let _ = self.config.save();
-        }
+        self.config.custom.clone_from(&self.config.settings);
+        self.save_config();
     }
 
     fn build_click_settings(&self) -> ClickSettings {
@@ -746,9 +868,8 @@ impl KlickApp {
         if self.recording_hotkey || self.picker.is_active() {
             return;
         }
-        self.commit_all_fields();
-        self.modal = None;
         if self.config.settings.position_mode == "cursor" {
+            self.commit_all_fields();
             self.pending_start_at = Some(Instant::now() + Duration::from_secs(2));
         } else {
             self.start_clicking();
@@ -756,12 +877,17 @@ impl KlickApp {
     }
 
     fn start_clicking(&mut self) {
-        self.pending_start_at = None;
-        if self.engine.is_active() || self.recording_hotkey || self.picker.is_active() {
+        let armed = self.pending_start_at.take().is_some();
+        if self.engine.is_active()
+            || self.recording_hotkey
+            || self.picker.is_active()
+            || self.modal.is_some()
+        {
             return;
         }
-        self.commit_all_fields();
-        self.modal = None;
+        if !armed {
+            self.commit_all_fields();
+        }
         let settings = self.build_click_settings();
         if self.engine.start(settings) {
             self.cps_history.clear();
@@ -814,7 +940,9 @@ impl KlickApp {
         self.auto_resize_frames = 3;
         self.last_auto_size = Some(Vec2::new(348.0, 56.0));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(MIN_HUD_W, MIN_HUD_H)));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
+            MIN_HUD_W, MIN_HUD_H,
+        )));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(348.0, 56.0)));
     }
 
@@ -833,8 +961,7 @@ impl KlickApp {
             egui::WindowLevel::Normal
         }));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
-            MIN_FULL_W,
-            MIN_FULL_H,
+            MIN_FULL_W, MIN_FULL_H,
         )));
         let restore_w = self.saved_full_size.x.max(MIN_FULL_W);
         let restore_h = self.saved_full_size.y.clamp(MIN_FULL_H, 1600.0);
@@ -855,7 +982,10 @@ impl KlickApp {
             {
                 return;
             }
-            format!("{APP_NAME} — Running ({} CPS)", fmt_with_commas(snap.cps as u64))
+            format!(
+                "{APP_NAME} — Running ({} CPS)",
+                fmt_with_commas(snap.cps as u64)
+            )
         } else if self.pending_start_at.is_some() {
             format!("{APP_NAME} — Arming...")
         } else {
@@ -881,8 +1011,7 @@ impl KlickApp {
             1.0
         };
         let cap_ms = interval_ms * 0.6 / clicks_per_action;
-        let hold_max =
-            parse_float(&self.hold_max_buf).unwrap_or(self.config.settings.hold_max_ms);
+        let hold_max = parse_float(&self.hold_max_buf).unwrap_or(self.config.settings.hold_max_ms);
         if hold_max > cap_ms + 0.05 {
             Some((cap_ms, interval_ms))
         } else {
@@ -894,7 +1023,6 @@ impl KlickApp {
         while let Ok(ev) = self.events_rx.try_recv() {
             match ev {
                 AppEvent::EngineStopped(reason) => {
-                    self.hotkeys.reset_trigger_state();
                     if matches!(reason, StopReason::Completed | StopReason::Failsafe) {
                         play_cue(false, self.config.sound_cue);
                     }
@@ -916,7 +1044,6 @@ impl KlickApp {
                         self.stop_clicking(false);
                     }
                     TriggerEvent::Down => {
-                        self.pending_start_at = None;
                         if self.config.trigger_mode == "hold" {
                             self.start_clicking();
                         } else {
@@ -933,9 +1060,7 @@ impl KlickApp {
                         self.hotkeys.set_recording(false);
                         self.config.hotkey = binding;
                         self.refresh_hotkey_cache();
-                        if !self.preview_mode {
-                            let _ = self.config.save();
-                        }
+                        self.save_config();
                     }
                     TriggerEvent::RecordCancelled => {
                         self.recording_hotkey = false;
@@ -946,9 +1071,7 @@ impl KlickApp {
                     self.update_busy = false;
                     if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) {
                         self.config.last_update_check = d.as_secs_f64();
-                        if !self.preview_mode {
-                            let _ = self.config.save();
-                        }
+                        self.save_config();
                     }
                     if updater::is_newer(release.version, None) {
                         let ver = release.version_text();
@@ -956,7 +1079,14 @@ impl KlickApp {
                         if !manual && ver == self.config.skipped_version {
                             continue;
                         }
-                        if self.engine.is_active() {
+                        if self.engine.is_active()
+                            || self.pending_start_at.is_some()
+                            || self.mini_hud
+                            || self.modal.is_some()
+                            || self.recording_hotkey
+                            || self.picker.is_active()
+                            || self.any_field_focused
+                        {
                             self.banner = Some(BannerState {
                                 title: format!("Update available: v{ver}"),
                                 detail: format!("You're on v{VERSION} · Update now?"),
@@ -1021,7 +1151,8 @@ impl KlickApp {
                                 total as f64 / (1024.0 * 1024.0)
                             );
                         } else {
-                            b.detail = format!("{:.1} MB downloaded", got as f64 / (1024.0 * 1024.0));
+                            b.detail =
+                                format!("{:.1} MB downloaded", got as f64 / (1024.0 * 1024.0));
                         }
                     }
                 }
@@ -1059,7 +1190,8 @@ impl KlickApp {
                                 total as f64 / (1024.0 * 1024.0)
                             );
                         } else {
-                            b.detail = format!("{:.1} MB downloaded", got as f64 / (1024.0 * 1024.0));
+                            b.detail =
+                                format!("{:.1} MB downloaded", got as f64 / (1024.0 * 1024.0));
                         }
                     }
                 }
@@ -1118,7 +1250,6 @@ impl KlickApp {
         }
         if let Some(deadline) = self.pending_start_at {
             if Instant::now() >= deadline {
-                self.pending_start_at = None;
                 self.start_clicking();
             }
         }
@@ -1385,7 +1516,8 @@ impl KlickApp {
                     Ok(()) => {
                         self.banner = Some(BannerState {
                             title: format!("Launched {APP_NAME} Setup"),
-                            detail: "Follow the Windows installer wizard to complete setup.".to_string(),
+                            detail: "Follow the Windows installer wizard to complete setup."
+                                .to_string(),
                             tone: BannerTone::Accent,
                             progress: None,
                             actions: vec![("Dismiss", BannerAction::Dismiss, false)],
@@ -1468,19 +1600,32 @@ impl KlickApp {
             .ok();
     }
 
+    fn render_status(&self, ui: &mut Ui, p: &Palette, active: bool) {
+        let state = if active {
+            StatusPillState::Running
+        } else if self.pending_start_at.is_some() {
+            StatusPillState::Arming
+        } else {
+            StatusPillState::Ready
+        };
+        status_pill(ui, p, state);
+    }
+
     fn render_header(&mut self, ui: &mut Ui, p: &Palette, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(tex) = &self.logo_texture {
                 ui.image((tex.id(), Vec2::splat(22.0)));
             }
-            ui.label(
-                RichText::new(APP_NAME)
-                    .font(FontId::proportional(15.5))
-                    .strong()
-                    .color(p.text),
-            );
-            if ctx.screen_rect().width() >= 415.0 {
+            if ui.available_width() >= 350.0 {
+                ui.label(
+                    RichText::new(APP_NAME)
+                        .font(FontId::proportional(15.5))
+                        .strong()
+                        .color(p.text),
+                );
+            }
+            if ui.available_width() >= 365.0 {
                 ui.label(
                     RichText::new(VERSION_TAG)
                         .font(FontId::monospace(11.0))
@@ -1494,17 +1639,11 @@ impl KlickApp {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let active = self.engine.is_active();
-                let pill_state = if active {
-                    StatusPillState::Running
-                } else if self.pending_start_at.is_some() {
-                    StatusPillState::Arming
-                } else {
-                    StatusPillState::Ready
-                };
-                status_pill(ui, p, pill_state);
+                self.render_status(ui, p, active);
 
                 if cfg!(target_os = "windows") && !self.installed_in_programs {
-                    let btn = ghost_button(ui, p, "Setup", Vec2::new(50.0, 28.0), !self.setup_busy);
+                    let enabled = !self.setup_busy && !active && self.pending_start_at.is_none();
+                    let btn = ghost_button(ui, p, "Setup", Vec2::new(50.0, 28.0), enabled);
                     if btn
                         .on_hover_text(format!("Install {APP_NAME} to Windows Programs"))
                         .clicked()
@@ -1575,15 +1714,16 @@ impl KlickApp {
                             egui::WindowLevel::Normal
                         },
                     ));
-                    if !self.preview_mode {
-                        let _ = self.config.save();
-                    }
+                    self.save_config();
                 }
 
                 let (theme_kind, theme_tip) = match self.config.theme.as_str() {
                     "Light" => (HeaderIconKind::ThemeLight, "Theme: Light (click to cycle)"),
                     "Dark" => (HeaderIconKind::ThemeDark, "Theme: Dark (click to cycle)"),
-                    _ => (HeaderIconKind::ThemeSystem, "Theme: System (click to cycle)"),
+                    _ => (
+                        HeaderIconKind::ThemeSystem,
+                        "Theme: System (click to cycle)",
+                    ),
                 };
                 if header_icon_button(ui, p, theme_kind, false, None, theme_tip).clicked() {
                     self.config.theme = match self.config.theme.as_str() {
@@ -1592,9 +1732,7 @@ impl KlickApp {
                         _ => "System",
                     }
                     .to_string();
-                    if !self.preview_mode {
-                        let _ = self.config.save();
-                    }
+                    self.save_config();
                 }
 
                 let sound_kind = if self.config.sound_cue {
@@ -1607,15 +1745,8 @@ impl KlickApp {
                 } else {
                     "Audio cue: Off"
                 };
-                if header_icon_button(
-                    ui,
-                    p,
-                    sound_kind,
-                    self.config.sound_cue,
-                    None,
-                    sound_tip,
-                )
-                .clicked()
+                if header_icon_button(ui, p, sound_kind, self.config.sound_cue, None, sound_tip)
+                    .clicked()
                 {
                     self.config.sound_cue = !self.config.sound_cue;
                     self.sound_cue_atomic
@@ -1623,9 +1754,7 @@ impl KlickApp {
                     if self.config.sound_cue {
                         play_cue(true, true);
                     }
-                    if !self.preview_mode {
-                        let _ = self.config.save();
-                    }
+                    self.save_config();
                 }
             });
         });
@@ -1723,16 +1852,20 @@ impl KlickApp {
         snap: &EngineSnapshot,
     ) {
         let active = snap.active;
-        let arming = self.pending_start_at.is_some();
-
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if let Some(tex) = &self.logo_texture {
-                ui.image((tex.id(), Vec2::splat(20.0)));
+            if ui.available_width() >= 320.0 {
+                if let Some(tex) = &self.logo_texture {
+                    ui.image((tex.id(), Vec2::splat(20.0)));
+                }
             }
             let seq_len = self.config.settings.points.len();
             let sub = if snap.target > 0 {
-                format!("{}/{}", fmt_with_commas(snap.run_clicks), fmt_with_commas(snap.target))
+                if snap.target > 9999 {
+                    format!("{}%", snap.run_clicks * 100 / snap.target)
+                } else {
+                    format!("{}/{}", snap.run_clicks, snap.target)
+                }
             } else if snap.target_duration_secs > 0.0 {
                 let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
                 format!("{rem:.1}s")
@@ -1787,36 +1920,22 @@ impl KlickApp {
                         .saturating_duration_since(Instant::now())
                         .as_secs_f32()
                         .max(0.1);
-                    if warning_button(
-                        ui,
-                        p,
-                        &format!("{rem:.1}s"),
-                        Vec2::new(72.0, 30.0),
-                        12.0,
-                        7,
-                    )
-                    .on_hover_text("Click to cancel pending start")
-                    .clicked()
+                    if warning_button(ui, p, &format!("{rem:.1}s"), Vec2::new(72.0, 30.0), 12.0, 7)
+                        .on_hover_text("Click to cancel pending start")
+                        .clicked()
                     {
                         self.start_from_ui();
                     }
                 } else {
                     let lbl = if active { "STOP" } else { "START" };
-                    if accent_button(ui, p, lbl, Vec2::new(72.0, 30.0), active, 12.0, 7)
-                        .clicked()
-                    {
+                    if accent_button(ui, p, lbl, Vec2::new(72.0, 30.0), active, 12.0, 7).clicked() {
                         self.start_from_ui();
                     }
                 }
 
-                let pill_state = if active {
-                    StatusPillState::Running
-                } else if arming {
-                    StatusPillState::Arming
-                } else {
-                    StatusPillState::Ready
-                };
-                status_pill(ui, p, pill_state);
+                if ui.available_width() >= 78.0 {
+                    self.render_status(ui, p, active);
+                }
             });
         });
 
@@ -1905,7 +2024,22 @@ impl KlickApp {
                     }
                     ui.add_space(6.0);
                     let spark_w = (ui.available_width() - 8.0).clamp(0.0, 96.0);
-                    if spark_w >= 44.0 {
+                    if self.cps_history.is_empty() && spark_w >= 78.0 {
+                        let (action, key) = if arming {
+                            ("Cancel", "Esc")
+                        } else if self.config.trigger_mode == "hold" {
+                            ("Hold", self.cached_hotkey_label.as_str())
+                        } else {
+                            ("Tap", self.cached_hotkey_label.as_str())
+                        };
+                        if key.chars().count() <= 5 {
+                            ui.label(
+                                RichText::new(format!("{action} {key}"))
+                                    .size(12.0)
+                                    .color(p.accent),
+                            );
+                        }
+                    } else if spark_w >= 44.0 {
                         cps_sparkline(ui, p, &self.cps_history, active, Vec2::new(spark_w, 28.0));
                     }
                 });
@@ -1915,9 +2049,9 @@ impl KlickApp {
 
             // 1px hairline divider
             ui.add_space(7.0);
-            let div_rect =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover())
-                    .0;
+            let div_rect = ui
+                .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover())
+                .0;
             ui.painter().rect_filled(div_rect, 0, p.border);
             ui.add_space(7.0);
 
@@ -1954,9 +2088,7 @@ impl KlickApp {
                     self.config.apply_preset(choice.as_str());
                     self.engine.clear_idle_targets();
                     self.sync_buffers_from_config();
-                    if !self.preview_mode {
-                        let _ = self.config.save();
-                    }
+                    self.save_config();
                 }
                 if compact_icon_button(
                     ui,
@@ -1982,11 +2114,10 @@ impl KlickApp {
     }
 
     fn render_speed_card(&mut self, ui: &mut Ui, p: &Palette) {
-        let locked = self.engine.is_active() || self.pending_start_at.is_some();
-        let editable = !locked;
+        let editable = !self.engine.is_active() && self.pending_start_at.is_none();
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section_title(ui, p, "Speed & Repeat");
+            section_title(ui, p, "SPEED & REPEAT");
             ui.add_space(6.0);
 
             // Speed row
@@ -1998,41 +2129,7 @@ impl KlickApp {
                     "Interval"
                 };
                 row_label(ui, p, row_lbl, editable);
-                let (resp, action, step) = number_field(
-                    ui,
-                    p,
-                    "speed_val",
-                    &mut self.speed_buf,
-                    74.0,
-                    allow_float,
-                    editable,
-                    self.speed_err,
-                );
-                if resp.has_focus() {
-                    self.any_field_focused = true;
-                }
-                if editable && resp.hovered() {
-                    resp.on_hover_text("Use Up/Down arrows (Shift x10) · Enter to apply · Esc to revert");
-                }
-                if step != 0 {
-                    Self::step_float_buf(
-                        &mut self.speed_buf,
-                        self.config.settings.speed_value,
-                        step,
-                        0.0001,
-                        3_600_000.0,
-                    );
-                    self.commit_speed();
-                } else {
-                    match action {
-                        FieldAction::Commit => self.commit_speed(),
-                        FieldAction::Revert => {
-                            self.speed_err = None;
-                            self.speed_buf = fmt_number(self.config.settings.speed_value);
-                        }
-                        FieldAction::None => {}
-                    }
-                }
+                self.edit_number(ui, p, Field::Speed, 74.0, editable);
 
                 let mut unit = SpeedUnit::from_cfg(&self.config.settings.speed_unit);
                 let seg_w = ui.available_width();
@@ -2056,12 +2153,8 @@ impl KlickApp {
                         &self.config.settings.speed_unit,
                     );
                     let new_unit_str = unit.as_str();
-                    let new_val = (crate::core::validation::from_interval_ms(old_ms, new_unit_str)
-                        * 10_000.0)
-                        .round()
-                        / 10_000.0;
                     self.config.settings.speed_unit = new_unit_str.to_string();
-                    self.config.settings.speed_value = new_val.max(0.0001);
+                    self.config.settings.speed_value = display_speed(old_ms, new_unit_str);
                     self.speed_buf = fmt_number(self.config.settings.speed_value);
                     self.mark_custom();
                 }
@@ -2070,7 +2163,7 @@ impl KlickApp {
             // Live rate hint
             let preview_val = sanitize_speed(&self.speed_buf, &self.config.settings.speed_unit)
                 .unwrap_or(self.config.settings.speed_value);
-            let hint = effective_rate_hint_ex(
+            let hint = effective_rate_hint(
                 preview_val,
                 &self.config.settings.speed_unit,
                 self.config.settings.click_type == "double",
@@ -2126,42 +2219,12 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Count", editable);
-                        let (resp, action, step) = number_field(
-                            ui,
-                            p,
-                            "repeat_cnt",
-                            &mut self.repeat_buf,
-                            84.0,
-                            allow_uint,
-                            editable,
-                            self.repeat_err,
-                        );
-                        if resp.has_focus() {
-                            self.any_field_focused = true;
-                        }
-                        if step != 0 {
-                            Self::step_int_buf(
-                                &mut self.repeat_buf,
-                                self.config.settings.repeat_count as i32,
-                                step,
-                                1,
-                                10_000_000,
-                            );
-                            self.commit_repeat();
-                        } else {
-                            match action {
-                                FieldAction::Commit => self.commit_repeat(),
-                                FieldAction::Revert => {
-                                    self.repeat_err = None;
-                                    self.repeat_buf = self.config.settings.repeat_count.to_string();
-                                }
-                                FieldAction::None => {}
-                            }
-                        }
+                        self.edit_number(ui, p, Field::Count, 84.0, editable);
+                        let n = self.config.settings.repeat_count;
                         let unit_lbl = if self.config.settings.click_type == "double" {
-                            "2x clicks"
+                            format!("pairs  ·  {} clicks", fmt_with_commas(n * 2))
                         } else {
-                            "clicks"
+                            "clicks".into()
                         };
                         ui.label(
                             RichText::new(unit_lbl)
@@ -2175,42 +2238,10 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Duration", editable);
-                        let (resp, action, step) = number_field(
-                            ui,
-                            p,
-                            "duration_val",
-                            &mut self.duration_buf,
-                            74.0,
-                            allow_float,
-                            editable,
-                            self.duration_err,
-                        );
-                        if resp.has_focus() {
-                            self.any_field_focused = true;
-                        }
-                        if step != 0 {
-                            let max_d = max_duration_for_unit(&self.config.settings.duration_unit);
-                            Self::step_float_buf(
-                                &mut self.duration_buf,
-                                self.config.settings.duration_value,
-                                step,
-                                0.1,
-                                max_d,
-                            );
-                            self.commit_duration();
-                        } else {
-                            match action {
-                                FieldAction::Commit => self.commit_duration(),
-                                FieldAction::Revert => {
-                                    self.duration_err = None;
-                                    self.duration_buf =
-                                        fmt_number(self.config.settings.duration_value);
-                                }
-                                FieldAction::None => {}
-                            }
-                        }
+                        self.edit_number(ui, p, Field::Duration, 74.0, editable);
 
-                        let mut d_unit = DurationUnit::from_cfg(&self.config.settings.duration_unit);
+                        let mut d_unit =
+                            DurationUnit::from_cfg(&self.config.settings.duration_unit);
                         let seg_w = ui.available_width();
                         if segmented_control(
                             ui,
@@ -2230,9 +2261,9 @@ impl KlickApp {
                                 .filter(|&v| v > 0.0)
                                 .unwrap_or(self.config.settings.duration_value);
                             self.config.settings.duration_unit = u_str.to_string();
-                            let clamped =
-                                (typed.clamp(0.1, max_duration_for_unit(u_str)) * 100.0).round()
-                                    / 100.0;
+                            let clamped = (typed.clamp(0.1, max_duration_for_unit(u_str)) * 100.0)
+                                .round()
+                                / 100.0;
                             self.config.settings.duration_value = clamped;
                             self.duration_buf = fmt_number(clamped);
                             self.mark_custom();
@@ -2248,7 +2279,7 @@ impl KlickApp {
         let editable = !self.engine.is_active() && self.pending_start_at.is_none();
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            section_title(ui, p, "Action & Target");
+            section_title(ui, p, "ACTION & TARGET");
             ui.add_space(6.0);
 
             // Button + 1x/2x row
@@ -2336,86 +2367,36 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Coords", editable);
-                        let coord_w = if ui.available_width() < 340.0 { 52.0 } else { 62.0 };
+                        let coord_w = if ui.available_width() < 340.0 {
+                            52.0
+                        } else {
+                            62.0
+                        };
                         ui.label(
                             RichText::new("X")
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_muted),
                         );
-                        let (rx, ax, sx) = number_field(
-                            ui,
-                            p,
-                            "fixed_x",
-                            &mut self.x_buf,
-                            coord_w,
-                            allow_int,
-                            editable,
-                            self.coords_err,
-                        );
-                        if rx.has_focus() {
-                            self.any_field_focused = true;
-                        }
-                        if sx != 0 {
-                            Self::step_int_buf(
-                                &mut self.x_buf,
-                                self.config.settings.fixed_x,
-                                sx,
-                                -32768,
-                                32767,
-                            );
-                            self.commit_coords();
-                        } else {
-                            match ax {
-                                FieldAction::Commit => self.commit_coords(),
-                                FieldAction::Revert => {
-                                    self.coords_err = None;
-                                    self.x_buf = self.config.settings.fixed_x.to_string();
-                                }
-                                FieldAction::None => {}
-                            }
-                        }
+                        self.edit_number(ui, p, Field::X, coord_w, editable);
 
                         ui.label(
                             RichText::new("Y")
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_muted),
                         );
-                        let (ry, ay, sy) = number_field(
-                            ui,
-                            p,
-                            "fixed_y",
-                            &mut self.y_buf,
-                            coord_w,
-                            allow_int,
-                            editable,
-                            self.coords_err,
-                        );
-                        if ry.has_focus() {
-                            self.any_field_focused = true;
-                        }
-                        if sy != 0 {
-                            Self::step_int_buf(
-                                &mut self.y_buf,
-                                self.config.settings.fixed_y,
-                                sy,
-                                -32768,
-                                32767,
-                            );
-                            self.commit_coords();
-                        } else {
-                            match ay {
-                                FieldAction::Commit => self.commit_coords(),
-                                FieldAction::Revert => {
-                                    self.coords_err = None;
-                                    self.y_buf = self.config.settings.fixed_y.to_string();
-                                }
-                                FieldAction::None => {}
-                            }
-                        }
+                        self.edit_number(ui, p, Field::Y, coord_w, editable);
 
                         let pick_w = (ui.available_width() - 34.0).max(58.0);
                         let pick_resp = if editable {
-                            accent_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false, 12.0, 7)
+                            accent_button(
+                                ui,
+                                p,
+                                "Pick",
+                                Vec2::new(pick_w, CONTROL_H),
+                                false,
+                                12.0,
+                                7,
+                            )
                         } else {
                             ghost_button(ui, p, "Pick", Vec2::new(pick_w, CONTROL_H), false)
                         };
@@ -2546,7 +2527,11 @@ impl KlickApp {
                                                             py
                                                         ))
                                                         .font(FontId::monospace(11.0))
-                                                        .color(if is_cur { p.accent } else { p.text }),
+                                                        .color(if is_cur {
+                                                            p.accent
+                                                        } else {
+                                                            p.text
+                                                        }),
                                                     )
                                                     .sense(if editable {
                                                         egui::Sense::click()
@@ -2594,7 +2579,9 @@ impl KlickApp {
                                                     ui.ctx().data_mut(|d| {
                                                         d.insert_temp(rm_id, rm_resp.hovered());
                                                     });
-                                                    if rm_resp.on_hover_text("Remove point").clicked()
+                                                    if rm_resp
+                                                        .on_hover_text("Remove point")
+                                                        .clicked()
                                                     {
                                                         remove_idx = Some(idx);
                                                     }
@@ -2608,7 +2595,9 @@ impl KlickApp {
                             };
 
                             if pts.len() > 6 {
-                                ScrollArea::vertical().max_height(88.0).show(ui, render_chips);
+                                ScrollArea::vertical()
+                                    .max_height(88.0)
+                                    .show(ui, render_chips);
                             } else {
                                 render_chips(ui);
                             }
@@ -2629,8 +2618,7 @@ impl KlickApp {
                     } else if let Some(idx) = replace_idx {
                         self.cancel_hotkey_recording();
                         self.picker_target = PickerTarget::ReplaceSequence(idx);
-                        self.picker
-                            .open(Some(format!("Move Point #{}", idx + 1)));
+                        self.picker.open(Some(format!("Move Point #{}", idx + 1)));
                     }
                 }
             }
@@ -2643,7 +2631,7 @@ impl KlickApp {
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                section_title(ui, p, "Humanizer");
+                section_title(ui, p, "HUMANIZER");
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let mut checked = self.config.settings.humanize;
@@ -2683,38 +2671,7 @@ impl KlickApp {
                             .font(FontId::monospace(11.0))
                             .color(p.text_muted),
                     );
-                    let (rj, aj, sj) = number_field(
-                        ui,
-                        p,
-                        "jitter_pct",
-                        &mut self.jitter_buf,
-                        54.0,
-                        allow_float,
-                        editable,
-                        self.human_err,
-                    );
-                    if rj.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if sj != 0 {
-                        Self::step_float_buf(
-                            &mut self.jitter_buf,
-                            self.config.settings.jitter_pct,
-                            sj,
-                            0.0,
-                            80.0,
-                        );
-                        self.commit_humanizer();
-                    } else {
-                        match aj {
-                            FieldAction::Commit => self.commit_humanizer(),
-                            FieldAction::Revert => {
-                                self.human_err = None;
-                                self.jitter_buf = fmt_number(self.config.settings.jitter_pct);
-                            }
-                            FieldAction::None => {}
-                        }
-                    }
+                    self.edit_number(ui, p, Field::Jitter, 54.0, editable);
                     ui.label(
                         RichText::new("% σ")
                             .font(FontId::proportional(11.5))
@@ -2726,39 +2683,7 @@ impl KlickApp {
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (rp, ap, sp) = number_field(
-                        ui,
-                        p,
-                        "pos_jitter",
-                        &mut self.pos_jitter_buf,
-                        48.0,
-                        allow_uint,
-                        editable,
-                        self.human_err,
-                    );
-                    if rp.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if sp != 0 {
-                        Self::step_int_buf(
-                            &mut self.pos_jitter_buf,
-                            self.config.settings.pos_jitter_px,
-                            sp,
-                            0,
-                            50,
-                        );
-                        self.commit_humanizer();
-                    } else {
-                        match ap {
-                            FieldAction::Commit => self.commit_humanizer(),
-                            FieldAction::Revert => {
-                                self.human_err = None;
-                                self.pos_jitter_buf =
-                                    self.config.settings.pos_jitter_px.to_string();
-                            }
-                            FieldAction::None => {}
-                        }
-                    }
+                    self.edit_number(ui, p, Field::Spread, 48.0, editable);
                     ui.label(
                         RichText::new("px")
                             .font(FontId::proportional(11.5))
@@ -2770,75 +2695,13 @@ impl KlickApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     row_label(ui, p, "Hold Duty", editable);
-                    let (r1, a1, s1) = number_field(
-                        ui,
-                        p,
-                        "hold_min",
-                        &mut self.hold_min_buf,
-                        hold_w,
-                        allow_float,
-                        editable,
-                        self.human_err,
-                    );
-                    if r1.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if s1 != 0 {
-                        Self::step_float_buf(
-                            &mut self.hold_min_buf,
-                            self.config.settings.hold_min_ms,
-                            s1,
-                            0.0,
-                            500.0,
-                        );
-                        self.commit_humanizer();
-                    } else {
-                        match a1 {
-                            FieldAction::Commit => self.commit_humanizer(),
-                            FieldAction::Revert => {
-                                self.human_err = None;
-                                self.hold_min_buf = fmt_number(self.config.settings.hold_min_ms);
-                            }
-                            FieldAction::None => {}
-                        }
-                    }
+                    self.edit_number(ui, p, Field::HoldMin, hold_w, editable);
                     ui.label(
                         RichText::new("to")
                             .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
-                    let (r2, a2, s2) = number_field(
-                        ui,
-                        p,
-                        "hold_max",
-                        &mut self.hold_max_buf,
-                        hold_w,
-                        allow_float,
-                        editable,
-                        self.human_err,
-                    );
-                    if r2.has_focus() {
-                        self.any_field_focused = true;
-                    }
-                    if s2 != 0 {
-                        Self::step_float_buf(
-                            &mut self.hold_max_buf,
-                            self.config.settings.hold_max_ms,
-                            s2,
-                            0.0,
-                            500.0,
-                        );
-                        self.commit_humanizer();
-                    } else {
-                        match a2 {
-                            FieldAction::Commit => self.commit_humanizer(),
-                            FieldAction::Revert => {
-                                self.human_err = None;
-                                self.hold_max_buf = fmt_number(self.config.settings.hold_max_ms);
-                            }
-                            FieldAction::None => {}
-                        }
-                    }
+                    self.edit_number(ui, p, Field::HoldMax, hold_w, editable);
                     ui.label(
                         RichText::new("ms (0 = off)")
                             .font(FontId::proportional(11.0))
@@ -2904,9 +2767,7 @@ impl KlickApp {
                     TriggerMode::Hold => "hold",
                 }
                 .to_string();
-                if !self.preview_mode {
-                    let _ = self.config.save();
-                }
+                self.save_config();
             }
 
             ui.add_space(4.0);
@@ -2954,9 +2815,13 @@ impl KlickApp {
             }
         } else {
             let cta_text = if active {
-                format!("STOP ({})", self.cached_hotkey_label)
+                "STOP   ·   Esc".to_owned()
+            } else if self.recording_hotkey {
+                "CANCEL RECORDING   ·   Esc".to_owned()
+            } else if self.config.settings.position_mode == "cursor" {
+                "START   ·   2s countdown".to_owned()
             } else {
-                format!("START ({})", self.cached_hotkey_label)
+                "START   ·   Fixed XY".to_owned()
             };
             let cta_resp = accent_button(
                 ui,
@@ -2970,18 +2835,19 @@ impl KlickApp {
             let clicked = cta_resp.clicked();
             if cta_resp.hovered() {
                 let tip = if active {
-                    format!("Stop clicking (or press {})", self.cached_hotkey_label)
+                    "Press Esc to stop immediately"
+                } else if self.recording_hotkey {
+                    "Cancel and keep your current hotkey"
                 } else if self.config.settings.position_mode == "cursor" {
-                    format!(
-                        "Start clicking after 2 s arming delay (press {} for instant start)",
-                        self.cached_hotkey_label
-                    )
+                    "Move to the target during the countdown. The hotkey starts immediately."
                 } else {
-                    format!("Start clicking immediately (or press {})", self.cached_hotkey_label)
+                    "Start immediately at the selected coordinates"
                 };
                 cta_resp.on_hover_text(tip);
             }
-            if clicked {
+            if clicked && self.recording_hotkey {
+                self.cancel_hotkey_recording();
+            } else if clicked {
                 self.start_from_ui();
             }
         }
@@ -2990,11 +2856,9 @@ impl KlickApp {
         ui.vertical_centered(|ui| {
             ui.add(
                 egui::Label::new(
-                    RichText::new(
-                        "Panic stop: Esc or move pointer to top-left corner (0, 0)   •   Supports Mouse4 / Mouse5",
-                    )
-                    .font(FontId::proportional(10.5))
-                    .color(p.text_faint),
+                    RichText::new("Esc stops clicking   ·   Use the hotkey for an instant start")
+                        .font(FontId::proportional(10.5))
+                        .color(p.text_faint),
                 )
                 .wrap(),
             );
@@ -3083,7 +2947,11 @@ impl KlickApp {
                                     .color(p.text),
                             );
                             ui.label(
-                                RichText::new(format!("You are currently using v{VERSION}.\n{question}"))
+                                RichText::new(if self.preview_mode {
+                                    format!("Release preview.\n{question}")
+                                } else {
+                                    format!("You are currently using v{VERSION}.\n{question}")
+                                })
                                     .font(FontId::proportional(12.0))
                                     .color(p.text_muted),
                             );
@@ -3091,7 +2959,7 @@ impl KlickApp {
                     });
 
                     ui.add_space(12.0);
-                    section_title(ui, p, "What's New");
+                    section_title(ui, p, "WHAT'S NEW");
                     ui.add_space(4.0);
                     Frame::new()
                         .fill(p.field)
@@ -3361,9 +3229,7 @@ impl KlickApp {
                 Ok(()) => {
                     self.engine.clear_idle_targets();
                     self.sync_buffers_from_config();
-                    if !self.preview_mode {
-                        let _ = self.config.save();
-                    }
+                    self.save_config();
                     self.modal = None;
                     self.banner = Some(BannerState {
                         title: "Profile imported".to_string(),
@@ -3392,9 +3258,7 @@ impl KlickApp {
         }
         if let Some(ver) = pending_skip_ver {
             self.config.skipped_version = ver;
-            if !self.preview_mode {
-                let _ = self.config.save();
-            }
+            self.save_config();
         }
         if pending_update_start {
             self.start_update_install(ctx);
@@ -3406,6 +3270,15 @@ impl KlickApp {
 }
 
 impl eframe::App for KlickApp {
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if self.screenshot_out.is_some() {
+            // Keep transient hover states, tooltips and physical input out of previews.
+            input
+                .events
+                .retain(|event| matches!(event, egui::Event::Screenshot { .. }));
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_events(ctx);
 
@@ -3423,9 +3296,7 @@ impl eframe::App for KlickApp {
                         self.y_buf = yc.to_string();
                     }
                     PickerTarget::AppendSequence => {
-                        if self.config.settings.points.is_empty()
-                            && self.config.settings.points.len() < MAX_SEQUENCE_POINTS
-                        {
+                        if self.config.settings.points.is_empty() {
                             self.config
                                 .settings
                                 .points
@@ -3445,24 +3316,16 @@ impl eframe::App for KlickApp {
                 self.mark_custom();
             }
             PickerOutcome::Cancelled => {
-                if self.config.settings.points.len() == 1 {
-                    self.config.settings.points.clear();
-                }
                 self.picker_target = PickerTarget::SingleFixed;
             }
             PickerOutcome::Pending => {}
         }
 
         // Sync palette with Light/Dark/System theme
-        let os_dark = (self.config.theme == "System").then(|| system_prefers_dark(ctx));
-        let theme_changed = self.config.theme != self.last_theme_mode
-            || os_dark.is_some_and(|dark| self.last_os_dark != Some(dark));
         let p = Palette::for_mode(&self.config.theme, ctx);
-        if theme_changed {
-            self.last_theme_mode = self.config.theme.clone();
-            if let Some(dark) = os_dark {
-                self.last_os_dark = Some(dark);
-            }
+        if self.config.theme != self.last_theme_mode || self.last_os_dark != Some(p.is_dark) {
+            self.last_theme_mode.clone_from(&self.config.theme);
+            self.last_os_dark = Some(p.is_dark);
             apply_visuals(ctx, p);
             ctx.send_viewport_cmd(ViewportCommand::SetTheme(if p.is_dark {
                 SystemTheme::Dark
@@ -3517,27 +3380,28 @@ impl eframe::App for KlickApp {
                         .inner_margin(Margin::symmetric(14, 11)),
                 )
                 .show(ctx, |ui| {
-                    let scroll_res = ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let inner = ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                self.render_header(ui, p, ctx);
-                                ui.add_space(9.0);
-                                self.render_banner(ui, p, ctx);
-                                self.render_telemetry_card(ui, p, &snap);
-                                ui.add_space(9.0);
-                                self.render_speed_card(ui, p);
-                                ui.add_space(9.0);
-                                self.render_target_card(ui, p, &snap);
-                                ui.add_space(9.0);
-                                humanizer_hold_capped = self.render_humanizer_card(ui, p);
-                                ui.add_space(10.0);
-                                self.render_footer(ui, p);
+                    let scroll_res =
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let inner = ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    self.render_header(ui, p, ctx);
+                                    ui.add_space(9.0);
+                                    self.render_banner(ui, p, ctx);
+                                    self.render_telemetry_card(ui, p, &snap);
+                                    ui.add_space(9.0);
+                                    self.render_speed_card(ui, p);
+                                    ui.add_space(9.0);
+                                    self.render_target_card(ui, p, &snap);
+                                    ui.add_space(9.0);
+                                    humanizer_hold_capped = self.render_humanizer_card(ui, p);
+                                    ui.add_space(10.0);
+                                    self.render_footer(ui, p);
+                                });
+                                inner.response.rect.height()
                             });
-                            inner.response.rect.height()
-                        });
-                    measured_h = (scroll_res.inner + 22.0).ceil();
+                    measured_h = (scroll_res.inner + 24.0).ceil();
                 });
 
             // Modal dialog overlay if any
@@ -3620,34 +3484,40 @@ impl eframe::App for KlickApp {
             }
         }
 
-        let copy_pending = matches!(
-            &self.modal,
-            Some(ModalDialog::ProfileIO {
-                copied_until: Some(t),
-                ..
-            }) if Instant::now() < *t
-        );
-
-        // Low idle CPU when settled; smooth updates when running or animating
-        let busy = self.engine.is_active()
-            || self.pending_start_at.is_some()
-            || self.recording_hotkey
-            || self.picker.is_active()
-            || self.update_busy
-            || self.setup_busy
-            || self.startup_check_at.is_some()
-            || copy_pending
-            || self.banner.as_ref().and_then(|b| b.auto_hide_at).is_some()
-            || [
-                self.speed_err,
-                self.repeat_err,
-                self.duration_err,
-                self.coords_err,
-                self.human_err,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|t| Instant::now() < t);
+        // Transfers wake us via their event senders. Other timeouts only need a frame at expiry.
+        if let Some(ModalDialog::ProfileIO {
+            copied_until: Some(t),
+            ..
+        }) = &self.modal
+        {
+            if *t > Instant::now() {
+                ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
+            }
+        }
+        let now = Instant::now();
+        for deadline in [
+            self.startup_check_at,
+            self.banner.as_ref().and_then(|b| b.auto_hide_at),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        }
+        for deadline in [
+            self.speed_err,
+            self.repeat_err,
+            self.duration_err,
+            self.coords_err,
+            self.human_err,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if deadline > now {
+                ctx.request_repaint_after(deadline - now);
+            }
+        }
 
         // Event-driven 0% idle CPU when settled; throttled repaints when active or minimized.
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
@@ -3655,7 +3525,10 @@ impl eframe::App for KlickApp {
             ctx.request_repaint();
         } else if self.screenshot_out.is_some() || self.picker.is_active() {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if busy {
+        } else if self.engine.is_active()
+            || self.pending_start_at.is_some()
+            || self.recording_hotkey
+        {
             if minimized {
                 ctx.request_repaint_after(Duration::from_millis(250));
             } else if self.pending_start_at.is_some() || self.recording_hotkey {
@@ -3702,9 +3575,7 @@ impl eframe::App for KlickApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_clicking(true);
         self.hotkeys.stop();
-        if !self.preview_mode {
-            let _ = self.config.save();
-        }
+        self.save_config();
     }
 }
 
@@ -3819,8 +3690,8 @@ impl KlickApp {
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
                     let resp = ui.allocate_rect(screen, Sense::click_and_drag());
-                    let pointer_inside = ctx
-                        .input(|i| i.pointer.hover_pos().is_some_and(|p| screen.contains(p)));
+                    let pointer_inside =
+                        ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| screen.contains(p)));
                     if resp.hovered() || pointer_inside {
                         ctx.set_cursor_icon(CursorIcon::Grab);
                         let (lmb_pressed, rmb_pressed) = ctx.input(|i| {
@@ -3851,10 +3722,20 @@ impl KlickApp {
                                     let h = (b - t).max(1) as f32;
                                     let rx = (cur.0 - l) as f32 / w;
                                     let ry = (cur.1 - t) as f32 / h;
-                                    let mut edge_x: i8 =
-                                        if rx < 0.33 { -1 } else if rx > 0.67 { 1 } else { 0 };
-                                    let mut edge_y: i8 =
-                                        if ry < 0.33 { -1 } else if ry > 0.67 { 1 } else { 0 };
+                                    let mut edge_x: i8 = if rx < 0.33 {
+                                        -1
+                                    } else if rx > 0.67 {
+                                        1
+                                    } else {
+                                        0
+                                    };
+                                    let mut edge_y: i8 = if ry < 0.33 {
+                                        -1
+                                    } else if ry > 0.67 {
+                                        1
+                                    } else {
+                                        0
+                                    };
                                     if edge_x == 0 && edge_y == 0 {
                                         edge_x = 1;
                                         edge_y = 1;

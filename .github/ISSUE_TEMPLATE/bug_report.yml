@@ -19,8 +19,8 @@ body:
     id: version
     attributes:
       label: Klick Version
-      description: Found in the header or via `--version` (e.g. v1.2.4)
-      placeholder: v1.2.4
+      description: Found in the header or via `--version` (e.g. v1.2.5)
+      placeholder: v1.2.5
     validations:
       required: true
 

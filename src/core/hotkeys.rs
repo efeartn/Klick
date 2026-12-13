@@ -126,7 +126,11 @@ fn win32_vk_label(vk: u32) -> Option<String> {
     if sc != 0 {
         let mut buf = [0u16; 64];
         let len = unsafe {
-            GetKeyNameTextW(((sc & 0xFF) << 16) as i32, buf.as_mut_ptr(), buf.len() as i32)
+            GetKeyNameTextW(
+                ((sc & 0xFF) << 16) as i32,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
         };
         if len > 0 {
             let text = String::from_utf16_lossy(&buf[..len as usize])
@@ -487,11 +491,6 @@ impl TriggerListener {
         }
     }
 
-    pub fn reset_trigger_state(&self) {
-        let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        st.held = false;
-    }
-
     pub fn start(&self) {
         self.backend.start();
     }
@@ -541,7 +540,7 @@ fn dispatch_input(
                 Some(TriggerEvent::Recorded(norm))
             }
         } else if pressed && norm == PANIC_KEY {
-            st.held = false;
+            // Ignore auto-repeat from the held trigger until its physical release.
             Some(TriggerEvent::Panic)
         } else if st.suspended || norm != st.binding {
             None
@@ -631,7 +630,8 @@ mod platform {
                     _ => None,
                 };
                 if let Some(is_down) = pressed {
-                    let key_name = vk_to_name(kb.vkCode).unwrap_or_else(|| format!("vk{}", kb.vkCode));
+                    let key_name =
+                        vk_to_name(kb.vkCode).unwrap_or_else(|| format!("vk{}", kb.vkCode));
                     let ctx = ctx_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if let Some(c) = ctx {
                         dispatch_input(&c.shared, &c.callback, &key_name, is_down);
@@ -717,7 +717,8 @@ mod platform {
                     PeekMessageW(&mut init_msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
                     tid_out.store(tid, Ordering::Release);
 
-                    let kb_hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), std::ptr::null_mut(), 0);
+                    let kb_hook: HHOOK =
+                        SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_proc), std::ptr::null_mut(), 0);
                     let mut mouse_hook: HHOOK = std::ptr::null_mut();
 
                     let sync_mouse = |mh: &mut HHOOK| {
@@ -726,7 +727,12 @@ mod platform {
                             st.recording || st.binding.starts_with("mouse:")
                         };
                         if need && mh.is_null() {
-                            *mh = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), std::ptr::null_mut(), 0);
+                            *mh = SetWindowsHookExW(
+                                WH_MOUSE_LL,
+                                Some(mouse_proc),
+                                std::ptr::null_mut(),
+                                0,
+                            );
                         } else if !need && !mh.is_null() {
                             UnhookWindowsHookEx(*mh);
                             *mh = std::ptr::null_mut();
@@ -964,7 +970,8 @@ mod platform {
                 }
             }
             K_CG_EVENT_OTHER_MOUSE_DOWN | K_CG_EVENT_OTHER_MOUSE_UP => {
-                let btn = unsafe { CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_BUTTON_NUMBER) };
+                let btn =
+                    unsafe { CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_BUTTON_NUMBER) };
                 let name = match btn {
                     3 => Some("mouse:x1"),
                     4 => Some("mouse:x2"),
@@ -1080,9 +1087,7 @@ mod platform {
     use std::sync::atomic::AtomicU32;
     use std::thread::{self, JoinHandle};
     use x11rb::connection::Connection;
-    use x11rb::protocol::record::{
-        self, ConnectionExt as _, CS, ExtRange, Range, Range16, Range8,
-    };
+    use x11rb::protocol::record::{self, ConnectionExt as _, ExtRange, Range, Range16, Range8, CS};
     use x11rb::protocol::xproto::ConnectionExt as _;
 
     fn keysym_to_name(sym: u32) -> Option<String> {
@@ -1138,13 +1143,8 @@ mod platform {
         let ev_size = size_of::<linux_rt::InputEvent>() as libc::size_t;
 
         while running.load(Ordering::Acquire) {
-            let ready = unsafe {
-                libc::poll(
-                    pollfds.as_mut_ptr(),
-                    pollfds.len() as libc::nfds_t,
-                    150,
-                )
-            };
+            let ready =
+                unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, 150) };
             if ready < 0 {
                 let err = std::io::Error::last_os_error().raw_os_error();
                 if err == Some(libc::EINTR) {
@@ -1405,6 +1405,23 @@ mod tests {
         assert_eq!(binding_fast_vk("alt"), 0);
         assert_eq!(binding_fast_vk("ctrl"), 0);
         assert_eq!(binding_fast_vk("shift"), 0);
+    }
+
+    #[test]
+    fn panic_does_not_rearm_a_held_key() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let listener = TriggerListener::new("f6", Arc::new(move |ev| tx.send(ev).unwrap()));
+        for (key, down) in [
+            ("f6", true),
+            ("esc", true),
+            ("f6", true),
+            ("f6", false),
+            ("f6", true),
+        ] {
+            listener.process_key(key, down);
+        }
+        use TriggerEvent::*;
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Down, Panic, Up, Down]);
     }
 
     #[test]

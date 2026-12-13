@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Vec2, ViewportBuilder};
 
-use crate::core::clicker::{ClickEngine, ClickSettings};
+use crate::core::clicker::{ClickEngine, ClickSettings, StopReason};
 use crate::core::config::AppConfig;
 use crate::core::hotkeys::normalize_binding;
 use crate::core::input_backend::DummyBackend;
@@ -22,7 +22,13 @@ use crate::ui::widgets::WINDOW_WIDTH;
 
 fn run_smoke_test() -> i32 {
     let backend = Arc::new(DummyBackend::new((240, 240)));
-    let engine = Arc::new(ClickEngine::with_backend(backend, None));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let engine = Arc::new(ClickEngine::with_backend(
+        backend,
+        Some(Arc::new(move |reason| {
+            let _ = tx.send(reason);
+        })),
+    ));
     let ok = engine.start(ClickSettings {
         interval_ms: 2.0,
         repeat_count: 3,
@@ -32,10 +38,9 @@ fn run_smoke_test() -> i32 {
     if !ok {
         return 1;
     }
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    let reason = rx.recv_timeout(std::time::Duration::from_secs(2));
     engine.stop(true);
-    let snap = engine.snapshot();
-    if snap.total == 0 {
+    if reason != Ok(StopReason::Completed) || engine.snapshot().total != 3 {
         return 1;
     }
     if normalize_binding("VK117", "f6") != "f6" {
@@ -48,10 +53,7 @@ fn run_smoke_test() -> i32 {
         return 1;
     }
     let _cfg = AppConfig::default();
-    let _ = writeln!(
-        std::io::stdout(),
-        "{APP_NAME} v{VERSION} smoke-test OK"
-    );
+    let _ = writeln!(std::io::stdout(), "{APP_NAME} v{VERSION} smoke-test OK");
     0
 }
 

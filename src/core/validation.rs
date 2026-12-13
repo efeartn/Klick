@@ -1,103 +1,47 @@
 pub const MIN_INTERVAL_MS: f64 = 1.0;
 pub const MAX_INTERVAL_MS: f64 = 3_600_000.0;
 pub const MAX_CPS: f64 = 1000.0 / MIN_INTERVAL_MS;
-#[allow(dead_code)]
-pub const SPEED_UNITS: [&str; 4] = ["ms", "sec", "min", "cps"];
 
 pub fn allow_float(text: &str) -> bool {
     if text.len() > 12 {
         return false;
     }
-    let mut dots = 0usize;
-    let mut int_digits = 0usize;
-    let mut frac_digits = 0usize;
-    for ch in text.chars() {
-        if ch.is_ascii_digit() {
-            if dots == 0 {
-                int_digits += 1;
-                if int_digits > 8 {
-                    return false;
-                }
-            } else {
-                frac_digits += 1;
-                if frac_digits > 4 {
-                    return false;
-                }
-            }
-        } else if ch == '.' && dots == 0 {
-            dots = 1;
-        } else {
-            return false;
-        }
-    }
-    true
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    allow_uint(whole) && fraction.len() <= 4 && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn allow_uint(text: &str) -> bool {
-    text.len() <= 8 && text.chars().all(|c| c.is_ascii_digit())
+    text.len() <= 8 && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn allow_int(text: &str) -> bool {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return true;
-    };
-    let digit_count = if first == '-' {
-        0
-    } else if first.is_ascii_digit() {
-        1
-    } else {
-        return false;
-    };
-    let rest_count = chars.clone().count();
-    if digit_count + rest_count > 6 {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_digit())
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    digits.len() <= 6 && allow_uint(digits)
 }
 
 pub fn parse_float(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let v = trimmed.parse::<f64>().ok()?;
-    if v.is_finite() {
-        Some(v)
-    } else {
-        None
-    }
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 pub fn parse_int(text: &str) -> Option<i32> {
     parse_float(text).map(|v| v.round() as i32)
 }
 
-pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
-    if v < lo {
-        lo
-    } else if v > hi {
-        hi
-    } else {
-        v
-    }
-}
-
 pub fn to_interval_ms(value: f64, unit: &str) -> f64 {
     let ms = match unit {
         "cps" => {
-            let safe = clamp_f64(value, 0.0001, MAX_CPS);
+            let safe = value.clamp(0.0001, MAX_CPS);
             1000.0 / safe
         }
         "sec" => value * 1000.0,
         "min" => value * 60_000.0,
         _ => value,
     };
-    clamp_f64(ms, MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+    ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
 }
 
 pub fn from_interval_ms(ms: f64, unit: &str) -> f64 {
-    let clamped = clamp_f64(ms, MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+    let clamped = ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
     match unit {
         "cps" => 1000.0 / clamped,
         "sec" => clamped / 1000.0,
@@ -111,13 +55,13 @@ pub fn sanitize_speed(text: &str, unit: &str) -> Option<f64> {
     if v <= 0.0 {
         return None;
     }
-    let converted = from_interval_ms(to_interval_ms(v, unit), unit);
-    let rounded = (converted * 10_000.0).round() / 10_000.0;
-    if rounded > 0.0 {
-        Some(rounded)
-    } else {
-        None
-    }
+    Some(display_speed(to_interval_ms(v, unit), unit))
+}
+
+// The editor accepts four decimal places, so always return a positive representable value.
+pub fn display_speed(ms: f64, unit: &str) -> f64 {
+    let value = from_interval_ms(ms, unit);
+    (value * 10_000.0).round().max(1.0) / 10_000.0
 }
 
 pub fn fmt_number(v: f64) -> String {
@@ -141,54 +85,25 @@ pub fn fmt_with_commas(n: u64) -> String {
     out
 }
 
-#[allow(dead_code)]
-pub fn effective_rate_hint(value: f64, unit: &str) -> String {
-    effective_rate_hint_ex(value, unit, false)
-}
-
-pub fn effective_rate_hint_ex(value: f64, unit: &str, double_click: bool) -> String {
+pub fn effective_rate_hint(value: f64, unit: &str, double_click: bool) -> String {
     let ms = to_interval_ms(value, unit);
-    let cps = 1000.0 / ms;
-    let base = if unit == "cps" {
-        if ms <= MIN_INTERVAL_MS + 1e-6 {
-            "Base interval: 1 ms  (max 1,000 CPS)".to_string()
-        } else {
-            let clean_ms = (ms * 100.0).round() / 100.0;
-            format!("Base interval: {} ms  (max 1,000 CPS)", fmt_number(clean_ms))
-        }
-    } else if cps >= 1.0 {
-        format!(
-            "Effective rate: ~{} CPS  (min 1 ms)",
-            fmt_with_commas(cps.round() as u64)
-        )
-    } else if cps >= 0.01 {
-        format!("Effective rate: ~{cps:.2} CPS  (min 1 ms)")
+    let cps = (if double_click { 2000.0 } else { 1000.0 }) / ms;
+    let (rate, label) = if cps >= 1.0 {
+        (cps, "s")
     } else if cps >= 1.0 / 60.0 {
-        let per_min = fmt_number(((cps * 60.0) * 10.0).round() / 10.0);
-        format!("Effective rate: ~{per_min} clicks/min  (min 1 ms)")
+        (cps * 60.0, "min")
     } else {
-        let per_hr = fmt_number(((cps * 3600.0) * 10.0).round() / 10.0);
-        format!("Effective rate: ~{per_hr} clicks/hr  (min 1 ms)")
+        (cps * 3600.0, "hr")
     };
-    if double_click {
-        let click_rate = cps * 2.0;
-        if click_rate >= 1.0 {
-            format!(
-                "{base}  ·  2x (~{} clicks/s)",
-                fmt_with_commas(click_rate.round() as u64)
-            )
-        } else if click_rate >= 0.01 {
-            format!("{base}  ·  2x ({click_rate:.2} clicks/s)")
-        } else if click_rate >= 1.0 / 60.0 {
-            let per_min = fmt_number(((click_rate * 60.0) * 10.0).round() / 10.0);
-            format!("{base}  ·  2x (~{per_min} clicks/min)")
-        } else {
-            let per_hr = fmt_number(((click_rate * 3600.0) * 10.0).round() / 10.0);
-            format!("{base}  ·  2x (~{per_hr} clicks/hr)")
-        }
+    let rate = if rate >= 1000.0 {
+        fmt_with_commas(rate.round() as u64)
     } else {
-        base
-    }
+        fmt_number((rate * 100.0).round() / 100.0)
+    };
+    let interval = fmt_number((ms * 100.0).round() / 100.0);
+    let action = if double_click { "pair" } else { "click" };
+    let clicks = if rate == "1" { "click" } else { "clicks" };
+    format!("~{rate} {clicks}/{label}  ·  {interval} ms per {action}")
 }
 
 #[cfg(test)]
@@ -215,18 +130,26 @@ mod tests {
         assert_eq!(fmt_number(10.0), "10");
         assert_eq!(fmt_number(12.5), "12.5");
         assert_eq!(fmt_number(0.0002), "0.0002");
-        assert_eq!(effective_rate_hint(10.0, "ms"), "Effective rate: ~100 CPS  (min 1 ms)");
+    }
+
+    #[test]
+    fn rates_include_both_clicks_and_use_readable_units() {
         assert_eq!(
-            effective_rate_hint_ex(10.0, "ms", true),
-            "Effective rate: ~100 CPS  (min 1 ms)  ·  2x (~200 clicks/s)"
+            effective_rate_hint(10.0, "ms", true),
+            "~200 clicks/s  ·  10 ms per pair"
         );
-        let slow_hint = effective_rate_hint(60.0, "min");
-        assert!(!slow_hint.contains("0.00 CPS"), "unexpected 0.00 CPS: {slow_hint}");
-        assert!(slow_hint.contains("clicks/hr"), "expected clicks/hr: {slow_hint}");
+        assert!(effective_rate_hint(2.0, "sec", false).starts_with("~30 clicks/min"));
+        assert!(effective_rate_hint(60.0, "min", false).starts_with("~1 click/hr"));
+        assert!(effective_rate_hint(1.5, "cps", false).starts_with("~1.5 clicks/s"));
     }
 
     #[test]
     fn input_filters() {
+        assert!(allow_float("."));
+        assert!(allow_int("-"));
+        assert!(!allow_float("1.."));
+        assert!(!allow_int("--1"));
+        assert!(!allow_float("123456789"));
         assert!(allow_float("12.3456"));
         assert!(!allow_float("12.34567"));
         assert!(!allow_float("-1"));

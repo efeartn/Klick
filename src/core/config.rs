@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::core::hotkeys::normalize_binding;
-use crate::core::validation::{clamp_f64, fmt_number, from_interval_ms, to_interval_ms};
+use crate::core::validation::{display_speed, fmt_number, to_interval_ms};
 use crate::meta::APP_NAME;
 
 pub const SCHEMA_VERSION: u32 = 6;
@@ -31,8 +31,8 @@ fn default_duration_unit() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProfileSettings {
     pub speed_value: f64,
-    pub speed_unit: String,   // ms | sec | min | cps
-    pub repeat_mode: String,  // infinite | fixed | timer
+    pub speed_unit: String,  // ms | sec | min | cps
+    pub repeat_mode: String, // infinite | fixed | timer
     pub repeat_count: u64,
     #[serde(default = "default_duration_value")]
     pub duration_value: f64,
@@ -84,12 +84,7 @@ impl ProfileSettings {
         if !self.speed_value.is_finite() || self.speed_value <= 0.0 {
             self.speed_value = 10.0;
         } else {
-            let clamped = from_interval_ms(
-                to_interval_ms(self.speed_value, &self.speed_unit),
-                &self.speed_unit,
-            );
-            let rounded = (clamped * 10_000.0).round() / 10_000.0;
-            self.speed_value = if rounded > 0.0 { rounded } else { 10.0 };
+            self.speed_value = display_speed(self.interval_ms(), &self.speed_unit);
         }
         if !matches!(self.repeat_mode.as_str(), "infinite" | "fixed" | "timer") {
             self.repeat_mode = "infinite".to_string();
@@ -99,11 +94,12 @@ impl ProfileSettings {
             self.duration_unit = "sec".to_string();
         }
         if !self.duration_value.is_finite() || self.duration_value <= 0.0 {
-            self.duration_value = 60.0;
-        } else {
-            self.duration_value =
-                clamp_f64(self.duration_value, 0.1, max_duration_for_unit(&self.duration_unit));
+            self.duration_value = default_duration_value();
+            self.duration_unit = default_duration_unit();
         }
+        self.duration_value = self
+            .duration_value
+            .clamp(0.1, max_duration_for_unit(&self.duration_unit));
         if !matches!(self.button.as_str(), "left" | "right" | "middle") {
             self.button = "left".to_string();
         }
@@ -120,18 +116,23 @@ impl ProfileSettings {
             *x = (*x).clamp(-32768, 32767);
             *y = (*y).clamp(-32768, 32767);
         }
+        if let &[(x, y)] = self.points.as_slice() {
+            self.fixed_x = x;
+            self.fixed_y = y;
+            self.points.clear();
+        }
         self.jitter_pct = if self.jitter_pct.is_finite() {
-            clamp_f64(self.jitter_pct, 0.0, 80.0)
+            self.jitter_pct.clamp(0.0, 80.0)
         } else {
             15.0
         };
         self.hold_min_ms = if self.hold_min_ms.is_finite() {
-            clamp_f64(self.hold_min_ms, 0.0, 500.0)
+            self.hold_min_ms.clamp(0.0, 500.0)
         } else {
             18.0
         };
         self.hold_max_ms = if self.hold_max_ms.is_finite() {
-            clamp_f64(self.hold_max_ms, 0.0, 500.0)
+            self.hold_max_ms.clamp(0.0, 500.0)
         } else {
             42.0
         };
@@ -224,7 +225,7 @@ impl ProfileSettings {
             "hr" => 3600.0,
             _ => 1.0,
         };
-        clamp_f64(self.duration_value * mult, 0.1, 86_400.0)
+        (self.duration_value * mult).clamp(0.1, 86_400.0)
     }
 
     pub fn summary(&self) -> String {
@@ -246,7 +247,11 @@ impl ProfileSettings {
         };
         let repeat = match self.repeat_mode.as_str() {
             "fixed" => format!("Fixed {}", self.repeat_count),
-            "timer" => format!("Timer {} {}", fmt_number(self.duration_value), self.duration_unit),
+            "timer" => format!(
+                "Timer {} {}",
+                fmt_number(self.duration_value),
+                self.duration_unit
+            ),
             _ => "Infinite".to_string(),
         };
         let mut parts = vec![rate, format!("{btn} {cadence}"), repeat];
@@ -308,7 +313,8 @@ impl AppConfig {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .or_else(|| {
-                std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
+                std::env::var_os("USERPROFILE")
+                    .map(|p| PathBuf::from(p).join("AppData").join("Local"))
             })
             .unwrap_or_else(|| PathBuf::from("."));
 
@@ -414,53 +420,39 @@ impl AppConfig {
         if let Err(e) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             // Windows rename can fail if target exists; fall back to copy/overwrite
-            fs::write(path, &json)
-                .map_err(|e2| format!("Failed saving config ({e}; {e2})"))?;
+            fs::write(path, &json).map_err(|e2| format!("Failed saving config ({e}; {e2})"))?;
         }
         Ok(())
     }
 
     pub fn apply_preset(&mut self, name: &str) {
-        if !PROFILE_NAMES.contains(&name) {
-            return;
-        }
-        self.profile = name.to_string();
+        let s = &mut self.settings;
         match name {
-            "Default" => {
-                self.settings.speed_value = 10.0;
-                self.settings.speed_unit = "ms".to_string();
-                self.settings.repeat_mode = "infinite".to_string();
-                self.settings.button = "left".to_string();
-                self.settings.click_type = "single".to_string();
-                self.settings.position_mode = "cursor".to_string();
-                self.settings.points.clear();
-                self.settings.humanize = false;
+            "Default" | "Fast" | "Humanized" => {
+                s.repeat_mode = "infinite".into();
+                s.button = "left".into();
+                s.click_type = "single".into();
+                s.humanize = name == "Humanized";
+                if name == "Default" {
+                    s.speed_value = 10.0;
+                    s.speed_unit = "ms".into();
+                    s.position_mode = "cursor".into();
+                    s.points.clear();
+                } else {
+                    s.speed_value = if s.humanize { 12.0 } else { 500.0 };
+                    s.speed_unit = "cps".into();
+                    if s.humanize {
+                        s.jitter_pct = 15.0;
+                        s.hold_min_ms = 18.0;
+                        s.hold_max_ms = 42.0;
+                        s.pos_jitter_px = 2;
+                    }
+                }
             }
-            "Fast" => {
-                self.settings.speed_value = 500.0;
-                self.settings.speed_unit = "cps".to_string();
-                self.settings.repeat_mode = "infinite".to_string();
-                self.settings.button = "left".to_string();
-                self.settings.click_type = "single".to_string();
-                self.settings.humanize = false;
-            }
-            "Humanized" => {
-                self.settings.speed_value = 12.0;
-                self.settings.speed_unit = "cps".to_string();
-                self.settings.repeat_mode = "infinite".to_string();
-                self.settings.button = "left".to_string();
-                self.settings.click_type = "single".to_string();
-                self.settings.humanize = true;
-                self.settings.jitter_pct = 15.0;
-                self.settings.hold_min_ms = 18.0;
-                self.settings.hold_max_ms = 42.0;
-                self.settings.pos_jitter_px = 2;
-            }
-            "Custom" => {
-                self.settings = self.custom.clone();
-            }
-            _ => {}
+            "Custom" => s.clone_from(&self.custom),
+            _ => return,
         }
+        self.profile = name.into();
         self.settings.sanitize();
     }
 
@@ -584,6 +576,24 @@ mod tests {
             "settings": { "speed_value": 50000.0, "speed_unit": "cps" }
         }));
         assert_eq!(cps_cap.settings.speed_value, 1000.0);
+    }
+
+    #[test]
+    fn imported_single_point_and_extreme_units_stay_usable() {
+        let mut cfg = AppConfig::default();
+        cfg.import_profile_json(
+            r#"{
+            "position_mode":"fixed", "points":[[-120,50]],
+            "speed_unit":"min", "speed_value":0.000001,
+            "duration_unit":"hr", "duration_value":-1
+        }"#,
+        )
+        .unwrap();
+        let s = &cfg.settings;
+        assert_eq!((s.fixed_x, s.fixed_y), (-120, 50));
+        assert!(s.points.is_empty());
+        assert_eq!(s.speed_value, 0.0001);
+        assert_eq!(s.duration_secs(), 60.0);
     }
 
     #[test]

@@ -102,13 +102,6 @@ impl StopSignal {
             return !self.is_set();
         }
     }
-
-    pub fn wait_for(&self, duration: Duration) -> bool {
-        if duration.is_zero() {
-            return !self.is_set();
-        }
-        self.wait_until(Instant::now() + duration)
-    }
 }
 
 #[cfg(test)]
@@ -125,7 +118,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             sig2.set();
         });
-        let completed = sig.wait_for(Duration::from_secs(2));
+        let completed = sig.wait_until(Instant::now() + Duration::from_secs(2));
         assert!(!completed);
         assert!(start.elapsed() < Duration::from_millis(500));
     }
@@ -141,6 +134,6 @@ mod tests {
         assert!(!sig.is_set());
         sig.set();
         assert!(sig.is_set());
-        assert!(!sig.wait_for(Duration::from_millis(50)));
+        assert!(!sig.wait_until(Instant::now() + Duration::from_millis(50)));
     }
 }

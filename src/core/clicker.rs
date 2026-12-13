@@ -35,7 +35,7 @@ pub struct ClickSettings {
     pub interval_ms: f64,
     pub button: MouseButton,
     pub double_click: bool,
-    pub repeat_count: u64, // 0 = infinite
+    pub repeat_count: u64,      // 0 = infinite
     pub max_duration_secs: f64, // 0.0 = unlimited
     pub fixed_position: Option<(i32, i32)>,
     pub sequence_points: Vec<(i32, i32)>,
@@ -75,11 +75,12 @@ impl ClickSettings {
         if hold_lo > hold_hi {
             std::mem::swap(&mut hold_lo, &mut hold_hi);
         }
-        let max_duration_secs = if self.max_duration_secs.is_finite() && self.max_duration_secs > 0.0 {
-            self.max_duration_secs.clamp(0.1, 86_400.0)
-        } else {
-            0.0
-        };
+        let max_duration_secs =
+            if self.max_duration_secs.is_finite() && self.max_duration_secs > 0.0 {
+                self.max_duration_secs.clamp(0.1, 86_400.0)
+            } else {
+                0.0
+            };
         let sequence_points = self
             .sequence_points
             .iter()
@@ -129,6 +130,18 @@ struct TimingState {
     timestamps: VecDeque<Instant>,
     run_start: Option<Instant>,
     last_elapsed_secs: f64,
+}
+
+impl TimingState {
+    fn prune(&mut self, now: Instant) {
+        while self
+            .timestamps
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) > Duration::from_secs(1))
+        {
+            self.timestamps.pop_front();
+        }
+    }
 }
 
 struct WorkerSlot {
@@ -191,25 +204,13 @@ impl ClickEngine {
         let total = self.click_count.load(Ordering::Relaxed);
         let run_clicks = self.run_clicks.load(Ordering::Relaxed);
         let target = self.target_count.load(Ordering::Relaxed);
-        let target_duration_secs =
-            self.target_duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+        let target_duration_secs = self.target_duration_ms.load(Ordering::Relaxed) as f64 / 1000.0;
         let current_point_idx = self.current_point_idx.load(Ordering::Relaxed);
         let now = Instant::now();
-        let cutoff = now.checked_sub(Duration::from_secs(1));
 
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
         if active {
-            if let Some(c) = cutoff {
-                while let Some(&front) = t.timestamps.front() {
-                    if front < c {
-                        t.timestamps.pop_front();
-                    } else {
-                        break;
-                    }
-                }
-            }
-        } else {
-            clear_timestamps(&mut t);
+            t.prune(now);
         }
         let cps = if active { t.timestamps.len() } else { 0 };
         let elapsed_secs = if active {
@@ -244,7 +245,7 @@ impl ClickEngine {
         self.click_count.store(0, Ordering::Relaxed);
         self.clear_idle_targets();
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-        clear_timestamps(&mut t);
+        t.timestamps.clear();
         t.last_elapsed_secs = 0.0;
         if self.is_active() {
             t.run_start = Some(Instant::now());
@@ -299,39 +300,42 @@ impl ClickEngine {
     pub fn stop(&self, wait: bool) -> bool {
         let (was_active, handle) = {
             let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-            let was_active = self.active.swap(false, Ordering::AcqRel);
+            let was_active = self.finish_run();
             if let Some(sig) = &slot.stop_signal {
                 sig.set();
             }
+            self.release_held();
             let h = if wait { slot.handle.take() } else { None };
             (was_active, h)
         };
-
-        {
-            let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-            clear_timestamps(&mut t);
-            if was_active {
-                if let Some(start) = t.run_start.take() {
-                    t.last_elapsed_secs = Instant::now().saturating_duration_since(start).as_secs_f64();
-                }
-            } else {
-                t.run_start.take();
-            }
-        }
 
         if let Some(h) = handle {
             if h.thread().id() != thread::current().id() {
                 let _ = h.join();
             }
         }
-        self.release_held();
         was_active
     }
 
-    fn press_button(&self, button: MouseButton) {
+    // Manual stop and worker completion can race. Only the first one freezes elapsed time.
+    fn finish_run(&self) -> bool {
+        let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
+        let was_active = self.active.swap(false, Ordering::AcqRel);
+        if let Some(start) = t.run_start.take() {
+            t.last_elapsed_secs = start.elapsed().as_secs_f64();
+        }
+        t.timestamps.clear();
+        was_active
+    }
+
+    fn press_button(&self, button: MouseButton, stop: &StopSignal) -> bool {
         let mut held = self.held_button.lock().unwrap_or_else(|e| e.into_inner());
+        if stop.is_set() {
+            return false;
+        }
         *held = Some(button);
         self.backend.press(button);
+        true
     }
 
     pub fn release_held(&self) {
@@ -345,6 +349,7 @@ impl ClickEngine {
         let _hr_timer = HighResolutionTimer::new(1);
         let mut rng = rand::thread_rng();
         let period_s = s.interval_ms / 1000.0;
+        let period = Duration::from_secs_f64(period_s);
         let sigma_s = if s.humanize {
             period_s * s.jitter_pct / 100.0
         } else {
@@ -355,22 +360,17 @@ impl ClickEngine {
         let clicks_per_action = if s.double_click { 2 } else { 1 };
         let double_gap_s = (period_s * 0.25).min(0.008);
 
-        let corner_margin =
-            CORNER_FAILSAFE_PX + if s.humanize { s.position_jitter_px } else { 0 };
+        let spread = if s.humanize { s.position_jitter_px } else { 0 };
         let virtual_origin = self.backend.virtual_origin();
+        let targets = if s.sequence_points.is_empty() {
+            s.fixed_position.as_slice()
+        } else {
+            &s.sequence_points[..]
+        };
         let check_corner = s.corner_failsafe
-            && if !s.sequence_points.is_empty() {
-                !s.sequence_points.iter().any(|&(fx, fy)| {
-                    is_in_failsafe_corner(fx, fy, corner_margin, virtual_origin)
-                })
-            } else {
-                match s.fixed_position {
-                    None => true,
-                    Some((fx, fy)) => {
-                        !is_in_failsafe_corner(fx, fy, corner_margin, virtual_origin)
-                    }
-                }
-            };
+            && !targets.iter().any(|&(x, y)| {
+                is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX + spread, virtual_origin)
+            });
 
         let hold_dist = if use_hold && (s.hold_max_ms - s.hold_min_ms).abs() >= 1e-6 {
             let mode = (s.hold_min_ms + s.hold_max_ms) * 0.5;
@@ -388,6 +388,9 @@ impl ClickEngine {
         let mut seq_idx: usize = 0;
         let end_deadline = (s.max_duration_secs > 0.0)
             .then(|| Instant::now() + Duration::from_secs_f64(s.max_duration_secs));
+        let limit = |deadline: Instant| end_deadline.map_or(deadline, |end| deadline.min(end));
+        let wait =
+            |seconds| stop.wait_until(limit(Instant::now() + Duration::from_secs_f64(seconds)));
         let mut jitter_anchor: Option<(i32, i32)> = None;
         let mut last_jitter_pos: Option<(i32, i32)> = None;
         let mut rel_offset: (i32, i32) = (0, 0);
@@ -396,7 +399,7 @@ impl ClickEngine {
         const CORNER_CHECK_INTERVAL: Duration = Duration::from_millis(20);
         let mut reason = StopReason::Stopped;
 
-        while !stop.is_set() {
+        'run: while !stop.is_set() {
             if end_deadline.is_some_and(|end| Instant::now() >= end) {
                 reason = StopReason::Completed;
                 break;
@@ -415,24 +418,18 @@ impl ClickEngine {
                 }
             }
 
-            if !s.sequence_points.is_empty() {
-                let (fx, fy) = s.sequence_points[seq_idx];
-                self.current_point_idx.store(seq_idx, Ordering::Relaxed);
-                seq_idx = (seq_idx + 1) % s.sequence_points.len();
-                let (x, y) = if s.humanize && s.position_jitter_px > 0 {
-                    jitter_point(&mut rng, fx, fy, s.position_jitter_px)
+            if let Some(&(fx, fy)) = targets.get(seq_idx) {
+                if targets.len() > 1 {
+                    self.current_point_idx.store(seq_idx, Ordering::Relaxed);
+                    seq_idx = (seq_idx + 1) % targets.len();
+                }
+                let (x, y) = if spread > 0 {
+                    jitter_point(&mut rng, fx, fy, spread)
                 } else {
                     (fx, fy)
                 };
                 self.backend.move_to(x, y);
-            } else if let Some((fx, fy)) = s.fixed_position {
-                let (x, y) = if s.humanize && s.position_jitter_px > 0 {
-                    jitter_point(&mut rng, fx, fy, s.position_jitter_px)
-                } else {
-                    (fx, fy)
-                };
-                self.backend.move_to(x, y);
-            } else if s.humanize && s.position_jitter_px > 0 {
+            } else if spread > 0 {
                 if let Some(cur) = cached_pos.or_else(|| self.backend.position()) {
                     if jitter_anchor.is_none() || Some(cur) != last_jitter_pos {
                         jitter_anchor = Some(cur);
@@ -453,47 +450,38 @@ impl ClickEngine {
                 }
             }
 
-            let mut hold_s = 0.0;
-            let mut timer_expired = false;
             for idx in 0..clicks_per_action {
                 if stop.is_set() {
-                    break;
+                    break 'run;
                 }
                 if end_deadline.is_some_and(|end| Instant::now() >= end) {
-                    timer_expired = true;
-                    break;
+                    reason = StopReason::Completed;
+                    break 'run;
                 }
-                if use_hold {
+                let gap_s = if use_hold {
                     let sampled_ms = hold_dist
                         .as_ref()
                         .map(|dist| dist.sample(&mut rng))
                         .unwrap_or(s.hold_min_ms);
-                    hold_s = (sampled_ms / 1000.0).min(hold_cap_s / clicks_per_action as f64);
-                    self.press_button(s.button);
-                    stop.wait_for(Duration::from_secs_f64(hold_s.max(0.0)));
+                    let hold_s = (sampled_ms / 1000.0).min(hold_cap_s / clicks_per_action as f64);
+                    if !self.press_button(s.button, &stop) {
+                        break 'run;
+                    }
+                    wait(hold_s);
                     self.release_held();
+                    hold_s
                 } else {
                     self.backend.click(s.button);
-                }
+                    double_gap_s
+                };
 
                 self.click_count.fetch_add(1, Ordering::Relaxed);
                 self.run_clicks.fetch_add(1, Ordering::Relaxed);
                 self.record_timestamp(Instant::now());
 
-                if idx + 1 < clicks_per_action {
-                    let gap_s = if use_hold {
-                        hold_s.min(hold_cap_s * 0.5)
-                    } else {
-                        double_gap_s
-                    };
-                    if !stop.wait_for(Duration::from_secs_f64(gap_s.max(0.0))) {
-                        break;
-                    }
+                if stop.is_set() || (idx + 1 < clicks_per_action && !wait(gap_s)) {
+                    break 'run;
                 }
-            }
-            if timer_expired {
-                reason = StopReason::Completed;
-                break;
             }
 
             if remaining > 0 {
@@ -504,25 +492,17 @@ impl ClickEngine {
                 }
             }
 
-            let mut delay_s = period_s;
-            if let Some(normal) = &normal_dist {
+            next_deadline += if let Some(normal) = &normal_dist {
                 let noise = normal.sample(&mut rng).clamp(-2.5 * sigma_s, 2.5 * sigma_s);
-                delay_s = (period_s + noise).max(MIN_INTERVAL_MS / 1000.0);
-            }
-            next_deadline += Duration::from_secs_f64(delay_s);
+                Duration::from_secs_f64((period_s + noise).max(MIN_INTERVAL_MS / 1000.0))
+            } else {
+                period
+            };
             let now = Instant::now();
-            if next_deadline + Duration::from_secs_f64(period_s) < now {
+            if next_deadline + period < now {
                 next_deadline = now;
             }
-            let wait_target = match end_deadline {
-                Some(end) => next_deadline.min(end),
-                None => next_deadline,
-            };
-            if !stop.wait_until(wait_target) {
-                break;
-            }
-            if end_deadline.is_some_and(|end| Instant::now() >= end) {
-                reason = StopReason::Completed;
+            if !stop.wait_until(limit(next_deadline)) {
                 break;
             }
         }
@@ -530,18 +510,7 @@ impl ClickEngine {
         if rel_offset != (0, 0) {
             self.backend.move_relative(-rel_offset.0, -rel_offset.1);
         }
-        let was_active = self.active.swap(false, Ordering::AcqRel);
-        {
-            let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
-            clear_timestamps(&mut t);
-            if was_active {
-                if let Some(start) = t.run_start.take() {
-                    t.last_elapsed_secs = Instant::now().saturating_duration_since(start).as_secs_f64();
-                }
-            } else {
-                t.run_start.take();
-            }
-        }
+        self.finish_run();
         self.release_held();
 
         if let Some(cb) = &self.on_stopped {
@@ -551,28 +520,14 @@ impl ClickEngine {
 
     fn record_timestamp(&self, now: Instant) {
         let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
+        // Keep a bounded rolling window even when the UI is minimized.
         if t.timestamps.len() >= 256 {
-            if let Some(cutoff) = now.checked_sub(Duration::from_secs(1)) {
-                while let Some(&front) = t.timestamps.front() {
-                    if front < cutoff {
-                        t.timestamps.pop_front();
-                    } else {
-                        break;
-                    }
-                }
-            }
-            while t.timestamps.len() >= 4096 {
+            t.prune(now);
+            if t.timestamps.len() >= 4096 {
                 t.timestamps.pop_front();
             }
         }
         t.timestamps.push_back(now);
-    }
-}
-
-fn clear_timestamps(t: &mut TimingState) {
-    t.timestamps.clear();
-    if t.timestamps.capacity() > 512 {
-        t.timestamps.shrink_to(256);
     }
 }
 
@@ -785,11 +740,17 @@ mod tests {
         };
 
         assert!(engine.start(settings.clone()));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
         thread::sleep(Duration::from_millis(10));
 
         assert!(engine.start(settings));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
         thread::sleep(Duration::from_millis(10));
 
         let snap = engine.snapshot();
@@ -817,13 +778,47 @@ mod tests {
         };
 
         assert!(engine.start(settings));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
         thread::sleep(Duration::from_millis(10));
 
         let snap = engine.snapshot();
         assert_eq!(snap.run_clicks, 10);
         assert_eq!(snap.target, 10);
         assert_eq!(snap.total, 10);
+    }
+
+    #[test]
+    fn timer_releases_hold_without_waiting_for_second_click() {
+        let backend = Arc::new(DummyBackend::new((400, 400)));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend.clone(),
+            Some(Arc::new(move |reason| tx.send(reason).unwrap())),
+        ));
+        assert!(engine.start(ClickSettings {
+            interval_ms: 2000.0,
+            max_duration_secs: 0.1,
+            double_click: true,
+            humanize: true,
+            hold_min_ms: 500.0,
+            hold_max_ms: 500.0,
+            position_jitter_px: 0,
+            ..Default::default()
+        }));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
+        let snap = engine.snapshot();
+        assert!(snap.elapsed_secs < 0.45, "timer overran: {snap:?}");
+        assert_eq!(snap.run_clicks, 1);
+        assert!(matches!(
+            backend.events().as_slice(),
+            [DummyEvent::Press(_), DummyEvent::Release(_)]
+        ));
     }
 
     #[test]
@@ -844,7 +839,10 @@ mod tests {
         };
 
         assert!(engine.start(settings));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
         thread::sleep(Duration::from_millis(10));
         let snap = engine.snapshot();
         assert!(!snap.active);
@@ -871,7 +869,10 @@ mod tests {
         };
 
         assert!(engine.start(settings));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
 
         let moves: Vec<(i32, i32)> = backend
             .events()
@@ -908,7 +909,10 @@ mod tests {
             ..Default::default()
         };
         assert!(engine.start(settings));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Completed);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Completed
+        );
 
         // Top-left of the virtual desktop (-1920, -1080) SHOULD trigger failsafe.
         let v_corner = Arc::new(DummyBackend::with_virtual_origin(
@@ -927,6 +931,9 @@ mod tests {
             corner_failsafe: true,
             ..Default::default()
         }));
-        assert_eq!(rx2.recv_timeout(Duration::from_secs(2)).unwrap(), StopReason::Failsafe);
+        assert_eq!(
+            rx2.recv_timeout(Duration::from_secs(2)).unwrap(),
+            StopReason::Failsafe
+        );
     }
 }

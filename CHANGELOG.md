@@ -2,6 +2,23 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.5] - 2026-12-13
+
+### App
+- Timers now cut short a long mouse hold or the pause between clicks when the run ends.
+- Holding a trigger through Esc or the end of a fixed run no longer re-arms it on key repeat. Release the key before starting again.
+- Dark and light themes have clearer selections, aligned fields and more legible labels. Start shows the countdown or fixed-target mode, and double-click runs show the total number of clicks.
+- Esc reverts a numeric edit even after focus changes. Humanizer edits preserve feedback in other fields. Single-point JSON profiles use the supplied coordinates.
+- Update prompts stay out of the way during edits, countdowns and Mini-HUD use.
+
+### Performance and maintenance
+- Shared the editing logic across nine numeric fields, reused the click interval and CPS buffer, and reduced redraws during background work.
+- Added regression tests for timers, hotkeys, keyboard editing, rate previews and imports. The smoke check waits for exactly three simulated clicks.
+
+### Website and documentation
+- Added a local profile builder with a live rate preview and JSON export, platform-aware downloads, and fresh screenshots.
+- Rewrote the quick start around a five-click example and clarified Linux permissions and stop controls.
+
 ## [1.2.4] - 2026-12-10
 
 ### Changed & Restored
