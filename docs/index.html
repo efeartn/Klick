@@ -40,7 +40,7 @@
     <section class="hero">
       <div class="wrap split">
         <div>
-          <a class="release" href="https://github.com/efeartn/Klick/releases/latest"><i></i> v1.2.5 <span>Release notes ↗</span></a>
+          <a class="release" href="https://github.com/efeartn/Klick/releases/latest"><i></i> v1.2.6 <span>Release notes ↗</span></a>
           <h1>Click on repeat.<br><em>Stop on cue.</em></h1>
           <p class="lead">Klick is a free, open-source auto-clicker for Windows, macOS and Linux. Follow the cursor or cycle through up to 32 targets at your own pace.</p>
           <div class="actions ctas">
@@ -100,13 +100,25 @@
         </div>
         <form id="builder" hidden>
           <div class="inputs">
-            <label>Interval (ms)<input type="number" name="interval" min="1" max="3600000" value="500" required></label>
-            <label>Repeat count<input type="number" name="count" min="1" max="10000000" value="5" required></label>
+            <label>Speed<input type="number" name="speed" min="0.0001" max="3600000" step="any" value="500" required></label>
+            <label>Unit<select name="unit"><option value="ms" selected>ms</option><option value="sec">sec</option><option value="cps">CPS</option></select></label>
           </div>
-          <label>Action<select name="action"><option value="single">Single click</option><option value="double">Double click</option></select></label>
+          <div class="inputs">
+            <label>Repeat<select name="repeat"><option value="fixed" selected>Fixed</option><option value="timer">Timer</option><option value="infinite">Infinite</option></select></label>
+            <label id="countWrap">Count<input type="number" name="count" min="1" max="10000000" step="1" value="5" required></label>
+            <label id="durationWrap" hidden>Seconds<input type="number" name="duration" min="0.1" max="86400" step="any" value="60" required></label>
+          </div>
+          <div class="inputs">
+            <label>Button<select name="button"><option value="left" selected>Left</option><option value="right">Right</option><option value="middle">Middle</option></select></label>
+            <label>Action<select name="action"><option value="single" selected>Single (1x)</option><option value="double">Double (2x)</option></select></label>
+          </div>
+          <label class="check"><input type="checkbox" name="humanize"><span>Humanizer (±15% timing jitter, 18–42 ms hold, ±2 px spread)</span></label>
           <output aria-live="polite"></output>
-          <button class="btn primary" type="submit">Save profile (.json)</button>
-          <small>Left button · Follow Cursor · Humanizer off</small>
+          <div class="builder-actions">
+            <button class="btn primary" type="submit">Save profile (.json)</button>
+            <button class="btn" id="copyJson" type="button">Copy JSON</button>
+          </div>
+          <small>Follow Cursor · Review settings before starting</small>
         </form>
         <noscript>Enable JavaScript for the builder or use the <a href="https://github.com/efeartn/Klick#profiles">JSON example in the README</a>.</noscript>
       </div>

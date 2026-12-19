@@ -450,7 +450,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Timers now end long holds on time\n- Clearer rate and double-click previews\n- Higher contrast in both themes".to_string(),
+                    notes: "### Highlights\n- Shift+Click rapid multi-point picking & chip context menu\n- Responsive corner failsafe during slow intervals\n- Unit-aware speed stepping & expanded profile builder".to_string(),
                     assets: vec![],
                 };
                 let formatted_notes = updater::format_release_notes(&release.notes);
@@ -702,11 +702,19 @@ impl KlickApp {
         use Number::*;
         let s = &self.config.settings;
         let (buf, error, number) = match field {
-            Field::Speed => (
-                &mut self.speed_buf,
-                &mut self.speed_err,
-                Decimal(s.speed_value, 0.0001, 3_600_000.0),
-            ),
+            Field::Speed => {
+                let (min_s, max_s) = match s.speed_unit.as_str() {
+                    "cps" => (0.0003, 1_000.0),
+                    "sec" => (0.001, 3_600.0),
+                    "min" => (0.0001, 60.0),
+                    _ => (1.0, 3_600_000.0),
+                };
+                (
+                    &mut self.speed_buf,
+                    &mut self.speed_err,
+                    Decimal(s.speed_value, min_s, max_s),
+                )
+            }
             Field::Count => (
                 &mut self.repeat_buf,
                 &mut self.repeat_err,
@@ -798,7 +806,7 @@ impl KlickApp {
 
     fn step_float_buf(buf: &mut String, fallback: f64, delta: i32, min: f64, max: f64) {
         let cur = parse_float(buf).unwrap_or(fallback);
-        let step_unit = if (cur < 1.0 && delta < 0) || (cur < 0.99 && delta > 0) {
+        let step_unit = if (cur <= 1.0 && delta < 0) || (cur < 0.99 && delta > 0) {
             0.1
         } else {
             1.0
@@ -1266,15 +1274,17 @@ impl KlickApp {
         }
         if !self.platform_warnings_checked {
             self.platform_warnings_checked = true;
-            if let Some(warn) = startup_warnings().into_iter().next() {
-                self.banner = Some(BannerState {
-                    title: "Platform Permission Notice".to_string(),
-                    detail: warn,
-                    tone: BannerTone::Neutral,
-                    progress: None,
-                    actions: vec![("Dismiss", BannerAction::Dismiss, false)],
-                    auto_hide_at: None,
-                });
+            if self.banner.is_none() {
+                if let Some(warn) = startup_warnings().into_iter().next() {
+                    self.banner = Some(BannerState {
+                        title: "Platform Permission Notice".to_string(),
+                        detail: warn,
+                        tone: BannerTone::Neutral,
+                        progress: None,
+                        actions: vec![("Dismiss", BannerAction::Dismiss, false)],
+                        auto_hide_at: None,
+                    });
+                }
             }
         }
     }
@@ -1645,7 +1655,7 @@ impl KlickApp {
                     let enabled = !self.setup_busy && !active && self.pending_start_at.is_none();
                     let btn = ghost_button(ui, p, "Setup", Vec2::new(50.0, 28.0), enabled);
                     if btn
-                        .on_hover_text(format!("Install {APP_NAME} to Windows Programs"))
+                        .on_hover_text("Install Klick to Windows Programs")
                         .clicked()
                     {
                         self.cancel_hotkey_recording();
@@ -1661,11 +1671,15 @@ impl KlickApp {
                     .update_release
                     .as_ref()
                     .is_some_and(|r| updater::is_newer(r.version, None));
-                let upd_tip: Cow<'static, str> = match &self.update_release {
-                    Some(r) if updater::is_newer(r.version, None) => {
-                        Cow::Owned(format!("Update available: v{}", r.version_text()))
-                    }
-                    _ => Cow::Borrowed("Check for updates"),
+                let upd_tip: Cow<'static, str> = if has_newer {
+                    let ver = self
+                        .update_release
+                        .as_ref()
+                        .map(|r| r.version_text())
+                        .unwrap_or_default();
+                    Cow::Owned(format!("Update available: v{ver}"))
+                } else {
+                    Cow::Borrowed("Check for updates")
                 };
                 if header_icon_button(
                     ui,
@@ -1860,20 +1874,20 @@ impl KlickApp {
                 }
             }
             let seq_len = self.config.settings.points.len();
-            let sub = if snap.target > 0 {
+            let sub: Cow<'static, str> = if snap.target > 0 {
                 if snap.target > 9999 {
-                    format!("{}%", snap.run_clicks * 100 / snap.target)
+                    Cow::Owned(format!("{}%", snap.run_clicks * 100 / snap.target))
                 } else {
-                    format!("{}/{}", snap.run_clicks, snap.target)
+                    Cow::Owned(format!("{}/{}", snap.run_clicks, snap.target))
                 }
             } else if snap.target_duration_secs > 0.0 {
                 let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
-                format!("{rem:.1}s")
+                Cow::Owned(format!("{rem:.1}s"))
             } else if snap.active && self.config.settings.position_mode == "fixed" && seq_len >= 2 {
                 let pt_no = (snap.current_point_idx + 1).min(seq_len);
-                format!("#{pt_no}/{seq_len}")
+                Cow::Owned(format!("#{pt_no}/{seq_len}"))
             } else {
-                "CPS".to_string()
+                Cow::Borrowed("CPS")
             };
             let hud_resp = ui
                 .horizontal(|ui| {
@@ -1885,7 +1899,7 @@ impl KlickApp {
                             .color(if active { p.accent } else { p.text }),
                     );
                     ui.label(
-                        RichText::new(sub)
+                        RichText::new(sub.as_ref())
                             .font(FontId::monospace(11.0))
                             .color(p.text_muted),
                     );
@@ -1962,7 +1976,7 @@ impl KlickApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if snap.target > 0 {
-                            ui.label(
+                            let run_resp = ui.label(
                                 RichText::new(format!(
                                     "Run: {} / {}",
                                     fmt_with_commas(snap.run_clicks),
@@ -1970,11 +1984,13 @@ impl KlickApp {
                                 ))
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_muted),
-                            )
-                            .on_hover_text(format!(
-                                "Session total: {} clicks",
-                                fmt_with_commas(snap.total)
-                            ));
+                            );
+                            if run_resp.hovered() {
+                                run_resp.on_hover_text(format!(
+                                    "Session total: {} clicks",
+                                    fmt_with_commas(snap.total)
+                                ));
+                            }
                         } else {
                             ui.label(
                                 RichText::new(format!("Total: {}", fmt_with_commas(snap.total)))
@@ -1984,8 +2000,7 @@ impl KlickApp {
                         }
 
                         if snap.target_duration_secs > 0.0 {
-                            let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
-                            ui.label(
+                            let dur_resp = ui.label(
                                 RichText::new(format!(
                                     "· {} / {}",
                                     fmt_elapsed(snap.elapsed_secs),
@@ -1993,8 +2008,11 @@ impl KlickApp {
                                 ))
                                 .font(FontId::monospace(11.0))
                                 .color(p.text_faint),
-                            )
-                            .on_hover_text(format!("Time remaining: {:.1} s", rem));
+                            );
+                            if dur_resp.hovered() {
+                                let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
+                                dur_resp.on_hover_text(format!("Time remaining: {:.1} s", rem));
+                            }
                         } else {
                             ui.label(
                                 RichText::new(format!("· {}", fmt_elapsed(snap.elapsed_secs)))
@@ -2032,7 +2050,7 @@ impl KlickApp {
                         } else {
                             ("Tap", self.cached_hotkey_label.as_str())
                         };
-                        if key.chars().count() <= 5 {
+                        if key.chars().count() <= 8 {
                             ui.label(
                                 RichText::new(format!("{action} {key}"))
                                     .size(12.0)
@@ -2220,14 +2238,24 @@ impl KlickApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Count", editable);
                         self.edit_number(ui, p, Field::Count, 84.0, editable);
-                        let n = self.config.settings.repeat_count;
-                        let unit_lbl = if self.config.settings.click_type == "double" {
-                            format!("pairs  ·  {} clicks", fmt_with_commas(n * 2))
-                        } else {
-                            "clicks".into()
-                        };
+                        let n = parse_int(&self.repeat_buf)
+                            .filter(|&v| v >= 1)
+                            .map(|v| (v as u64).clamp(1, 10_000_000))
+                            .unwrap_or(self.config.settings.repeat_count);
+                        let unit_lbl: Cow<'static, str> =
+                            if self.config.settings.click_type == "double" {
+                                let pair_word = if n == 1 { "pair" } else { "pairs" };
+                                Cow::Owned(format!(
+                                    "{pair_word}  ·  {} clicks",
+                                    fmt_with_commas(n * 2)
+                                ))
+                            } else if n == 1 {
+                                Cow::Borrowed("click")
+                            } else {
+                                Cow::Borrowed("clicks")
+                            };
                         ui.label(
-                            RichText::new(unit_lbl)
+                            RichText::new(unit_lbl.as_ref())
                                 .font(FontId::proportional(11.5))
                                 .color(p.text_muted),
                         );
@@ -2413,14 +2441,17 @@ impl KlickApp {
                         }
 
                         if ghost_button(ui, p, "+", Vec2::new(28.0, CONTROL_H), editable)
-                            .on_hover_text("Add another target to build a multi-point sequence")
+                            .on_hover_text(
+                                "Add targets to build a sequence (Shift+Click to keep adding)",
+                            )
                             .clicked()
                             && editable
                         {
                             self.commit_coords();
                             self.cancel_hotkey_recording();
                             self.picker_target = PickerTarget::AppendSequence;
-                            self.picker.open(Some("Add Point #2".to_string()));
+                            self.picker
+                                .open_with_continue(Some("Add Point #2".to_string()), true);
                         }
                     });
                 } else {
@@ -2464,21 +2495,31 @@ impl KlickApp {
                                 ghost_button(ui, p, "+ Pick", Vec2::new(62.0, CONTROL_H), false)
                             };
                             if add_resp
-                                .on_hover_text("Pick another target point in sequence")
+                                .on_hover_text(
+                                    "Pick another target point (Shift+Click to keep adding)",
+                                )
                                 .clicked()
                                 && can_add
                             {
                                 self.cancel_hotkey_recording();
                                 self.picker_target = PickerTarget::AppendSequence;
-                                self.picker
-                                    .open(Some(format!("Add Point #{}", pts_len + 1)));
+                                self.picker.open_with_continue(
+                                    Some(format!("Add Point #{}", pts_len + 1)),
+                                    true,
+                                );
                             }
                         });
                     });
 
                     ui.add_space(6.0);
-                    let mut remove_idx: Option<usize> = None;
-                    let mut replace_idx: Option<usize> = None;
+                    enum SeqChipOp {
+                        Remove(usize),
+                        Replace(usize),
+                        MoveLeft(usize),
+                        MoveRight(usize),
+                        Duplicate(usize),
+                    }
+                    let mut chip_op: Option<SeqChipOp> = None;
 
                     Frame::new()
                         .fill(p.field)
@@ -2544,12 +2585,64 @@ impl KlickApp {
                                                         egui::CursorIcon::PointingHand,
                                                     );
                                                 }
-                                                if lbl_resp
-                                                    .on_hover_text("Click to re-pick this point")
-                                                    .clicked()
-                                                    && editable
-                                                {
-                                                    replace_idx = Some(idx);
+                                                let clicked_lbl = if lbl_resp.hovered() {
+                                                    lbl_resp
+                                                        .clone()
+                                                        .on_hover_text(
+                                                            "Click to re-pick · Right-click to reorder or duplicate",
+                                                        )
+                                                        .clicked()
+                                                } else {
+                                                    lbl_resp.clicked()
+                                                };
+                                                if clicked_lbl && editable {
+                                                    chip_op = Some(SeqChipOp::Replace(idx));
+                                                }
+                                                if editable {
+                                                    lbl_resp.context_menu(|ui| {
+                                                        if ui
+                                                            .add_enabled(
+                                                                idx > 0,
+                                                                egui::Button::new("Move earlier"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chip_op =
+                                                                Some(SeqChipOp::MoveLeft(idx));
+                                                            ui.close_menu();
+                                                        }
+                                                        if ui
+                                                            .add_enabled(
+                                                                idx + 1 < pts.len(),
+                                                                egui::Button::new("Move later"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chip_op =
+                                                                Some(SeqChipOp::MoveRight(idx));
+                                                            ui.close_menu();
+                                                        }
+                                                        if ui
+                                                            .add_enabled(
+                                                                pts.len() < MAX_SEQUENCE_POINTS,
+                                                                egui::Button::new("Duplicate"),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            chip_op =
+                                                                Some(SeqChipOp::Duplicate(idx));
+                                                            ui.close_menu();
+                                                        }
+                                                        ui.separator();
+                                                        if ui.button("Re-pick").clicked() {
+                                                            chip_op = Some(SeqChipOp::Replace(idx));
+                                                            ui.close_menu();
+                                                        }
+                                                        if ui.button("Remove").clicked() {
+                                                            chip_op = Some(SeqChipOp::Remove(idx));
+                                                            ui.close_menu();
+                                                        }
+                                                    });
                                                 }
 
                                                 if editable {
@@ -2583,7 +2676,7 @@ impl KlickApp {
                                                         .on_hover_text("Remove point")
                                                         .clicked()
                                                     {
-                                                        remove_idx = Some(idx);
+                                                        chip_op = Some(SeqChipOp::Remove(idx));
                                                     }
                                                 }
                                             });
@@ -2603,22 +2696,48 @@ impl KlickApp {
                             }
                         });
 
-                    if let Some(idx) = remove_idx {
-                        if idx < self.config.settings.points.len() {
-                            self.config.settings.points.remove(idx);
-                            if self.config.settings.points.len() == 1 {
-                                let (fx, fy) = self.config.settings.points[0];
-                                self.config.settings.fixed_x = fx;
-                                self.config.settings.fixed_y = fy;
-                                self.config.settings.points.clear();
-                                self.sync_buffers_from_config();
+                    if let Some(op) = chip_op {
+                        match op {
+                            SeqChipOp::Remove(idx) => {
+                                if idx < self.config.settings.points.len() {
+                                    self.config.settings.points.remove(idx);
+                                    if self.config.settings.points.len() == 1 {
+                                        let (fx, fy) = self.config.settings.points[0];
+                                        self.config.settings.fixed_x = fx;
+                                        self.config.settings.fixed_y = fy;
+                                        self.config.settings.points.clear();
+                                        self.sync_buffers_from_config();
+                                    }
+                                    self.mark_custom();
+                                }
                             }
-                            self.mark_custom();
+                            SeqChipOp::Replace(idx) => {
+                                self.cancel_hotkey_recording();
+                                self.picker_target = PickerTarget::ReplaceSequence(idx);
+                                self.picker.open(Some(format!("Move Point #{}", idx + 1)));
+                            }
+                            SeqChipOp::MoveLeft(idx) => {
+                                if idx > 0 && idx < self.config.settings.points.len() {
+                                    self.config.settings.points.swap(idx - 1, idx);
+                                    self.mark_custom();
+                                }
+                            }
+                            SeqChipOp::MoveRight(idx) => {
+                                if idx + 1 < self.config.settings.points.len() {
+                                    self.config.settings.points.swap(idx, idx + 1);
+                                    self.mark_custom();
+                                }
+                            }
+                            SeqChipOp::Duplicate(idx) => {
+                                if idx < self.config.settings.points.len()
+                                    && self.config.settings.points.len() < MAX_SEQUENCE_POINTS
+                                {
+                                    let pt = self.config.settings.points[idx];
+                                    self.config.settings.points.insert(idx + 1, pt);
+                                    self.mark_custom();
+                                }
+                            }
                         }
-                    } else if let Some(idx) = replace_idx {
-                        self.cancel_hotkey_recording();
-                        self.picker_target = PickerTarget::ReplaceSequence(idx);
-                        self.picker.open(Some(format!("Move Point #{}", idx + 1)));
                     }
                 }
             }
@@ -2815,18 +2934,18 @@ impl KlickApp {
             }
         } else {
             let cta_text = if active {
-                "STOP   ·   Esc".to_owned()
+                "STOP   ·   Esc"
             } else if self.recording_hotkey {
-                "CANCEL RECORDING   ·   Esc".to_owned()
+                "CANCEL RECORDING   ·   Esc"
             } else if self.config.settings.position_mode == "cursor" {
-                "START   ·   2s countdown".to_owned()
+                "START   ·   2s countdown"
             } else {
-                "START   ·   Fixed XY".to_owned()
+                "START   ·   Fixed XY"
             };
             let cta_resp = accent_button(
                 ui,
                 p,
-                &cta_text,
+                cta_text,
                 Vec2::new(ui.available_width(), 42.0),
                 active,
                 14.0,
@@ -3314,6 +3433,30 @@ impl eframe::App for KlickApp {
                 }
                 self.picker_target = PickerTarget::SingleFixed;
                 self.mark_custom();
+            }
+            PickerOutcome::PickedContinue(x, y) => {
+                let xc = x.clamp(-32768, 32767);
+                let yc = y.clamp(-32768, 32767);
+                self.config.settings.position_mode = "fixed".to_string();
+                if self.config.settings.points.is_empty() {
+                    self.config
+                        .settings
+                        .points
+                        .push((self.config.settings.fixed_x, self.config.settings.fixed_y));
+                }
+                if self.config.settings.points.len() < MAX_SEQUENCE_POINTS {
+                    self.config.settings.points.push((xc, yc));
+                }
+                self.mark_custom();
+                if self.config.settings.points.len() >= MAX_SEQUENCE_POINTS {
+                    self.picker.cancel();
+                    self.picker_target = PickerTarget::SingleFixed;
+                } else {
+                    self.picker.set_prompt_label(Some(format!(
+                        "Add Point #{}",
+                        self.config.settings.points.len() + 1
+                    )));
+                }
             }
             PickerOutcome::Cancelled => {
                 self.picker_target = PickerTarget::SingleFixed;
@@ -4007,7 +4150,7 @@ fn fmt_elapsed(secs_total: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::fmt_elapsed;
+    use super::{fmt_elapsed, KlickApp};
 
     #[test]
     fn elapsed_formatting_handles_rollover_and_hours() {
@@ -4015,5 +4158,18 @@ mod tests {
         assert_eq!(fmt_elapsed(-1.5), "00:00.0");
         assert_eq!(fmt_elapsed(59.97), "01:00.0");
         assert_eq!(fmt_elapsed(3661.4), "1:01:01.4");
+    }
+
+    #[test]
+    fn step_float_buf_steps_smoothly_below_one() {
+        let mut buf = "1".to_string();
+        KlickApp::step_float_buf(&mut buf, 1.0, -1, 0.001, 3_600.0);
+        assert_eq!(buf, "0.9");
+        KlickApp::step_float_buf(&mut buf, 1.0, -1, 0.001, 3_600.0);
+        assert_eq!(buf, "0.8");
+        KlickApp::step_float_buf(&mut buf, 1.0, 1, 0.001, 3_600.0);
+        assert_eq!(buf, "0.9");
+        KlickApp::step_float_buf(&mut buf, 1.0, 1, 0.001, 3_600.0);
+        assert_eq!(buf, "1");
     }
 }

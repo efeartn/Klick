@@ -51,32 +51,106 @@ if (os) {
 }
 
 const form = $("#builder");
-const { interval, count, action } = form.elements;
+const { speed, unit, repeat, count, duration, button, action, humanize } = form.elements;
+const countWrap = $("#countWrap");
+const durationWrap = $("#durationWrap");
+const copyBtn = $("#copyJson");
 form.hidden = false;
-function previewRun() {
-  const multiplier = action.value === "double" ? 2 : 1;
-  const total = count.valueAsNumber * multiplier;
-  const cps = 1000 * multiplier / interval.valueAsNumber;
-  const [speed, unit] = cps >= 1 ? [cps, "s"] : cps >= 1 / 60 ? [cps * 60, "min"] : [cps * 3600, "hr"];
-  const rate = Number(speed.toFixed(2));
-  $("output").value = form.checkValidity()
-    ? total.toLocaleString() + (total === 1 ? " click" : " clicks") + " · ~" + rate + (rate === 1 ? " click/" : " clicks/") + unit
-    : "Enter whole numbers within the allowed range.";
+
+function toIntervalMs(val, u) {
+  let ms = u === "cps" ? 1000 / Math.min(Math.max(val, 0.0001), 1000) : u === "sec" ? val * 1000 : val;
+  return Math.min(Math.max(ms, 1), 3600000);
 }
+
+function fmtDuration(secs) {
+  if (secs < 60) return Number(secs.toFixed(1)) + " s";
+  if (secs < 3600) return Number((secs / 60).toFixed(1)) + " min";
+  return Number((secs / 3600).toFixed(2)) + " hr";
+}
+
+function buildProfile() {
+  const base = {
+    speed_unit: unit.value,
+    speed_value: speed.valueAsNumber,
+    repeat_mode: repeat.value,
+    button: button.value,
+    click_type: action.value,
+    position_mode: "cursor",
+    humanize: humanize.checked
+  };
+  if (repeat.value === "fixed") base.repeat_count = count.valueAsNumber;
+  if (repeat.value === "timer") {
+    base.duration_unit = "sec";
+    base.duration_value = duration.valueAsNumber;
+  }
+  if (humanize.checked) {
+    base.jitter_pct = 15;
+    base.hold_min_ms = 18;
+    base.hold_max_ms = 42;
+    base.pos_jitter_px = 2;
+  }
+  return base;
+}
+
+function previewRun() {
+  const mode = repeat.value;
+  countWrap.hidden = mode !== "fixed";
+  count.required = mode === "fixed";
+  durationWrap.hidden = mode !== "timer";
+  duration.required = mode === "timer";
+
+  if (!form.checkValidity() || !(speed.valueAsNumber > 0)) {
+    $("output").value = "Enter valid positive numbers within the allowed range.";
+    return;
+  }
+
+  const multiplier = action.value === "double" ? 2 : 1;
+  const intervalMs = toIntervalMs(speed.valueAsNumber, unit.value);
+  const cps = (1000 * multiplier) / intervalMs;
+  const [rateVal, rateUnit] = cps >= 1 ? [cps, "s"] : cps >= 1 / 60 ? [cps * 60, "min"] : [cps * 3600, "hr"];
+  const rateFmt = rateVal >= 1000 ? Math.round(rateVal).toLocaleString() : Number(rateVal.toFixed(2)).toLocaleString();
+  const rateText = "~" + rateFmt + (rateVal === 1 ? " click/" : " clicks/") + rateUnit;
+
+  let summary = rateText;
+  if (mode === "fixed") {
+    const total = count.valueAsNumber * multiplier;
+    const estSecs = (count.valueAsNumber * intervalMs) / 1000;
+    summary = total.toLocaleString() + (total === 1 ? " click" : " clicks") + " · " + rateText + " · ~" + fmtDuration(estSecs);
+  } else if (mode === "timer") {
+    summary = "Timer " + fmtDuration(duration.valueAsNumber) + " · " + rateText;
+  } else {
+    summary = "Infinite · " + rateText;
+  }
+  $("output").value = summary;
+}
+
 form.oninput = previewRun;
+form.onchange = previewRun;
 previewRun();
 
 form.onsubmit = event => {
   event.preventDefault();
-  const profile = {
-    speed_unit: "ms", speed_value: interval.valueAsNumber,
-    repeat_mode: "fixed", repeat_count: count.valueAsNumber,
-    click_type: action.value, button: "left", position_mode: "cursor", humanize: false
-  };
-  const file = new Blob([JSON.stringify(profile, null, 2)], { type: "application/json" });
+  if (!form.checkValidity()) return;
+  const file = new Blob([JSON.stringify(buildProfile(), null, 2)], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(file);
   link.download = "klick.json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+let copyTimer;
+copyBtn.onclick = async () => {
+  if (!form.checkValidity()) return;
+  const json = JSON.stringify(buildProfile(), null, 2);
+  try {
+    await navigator.clipboard.writeText(json);
+    copyBtn.textContent = "Copied!";
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copyBtn.textContent = "Copy JSON"; }, 1800);
+  } catch {
+    copyBtn.textContent = "Use Save";
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copyBtn.textContent = "Copy JSON"; }, 1800);
+  }
 };

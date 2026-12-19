@@ -12,23 +12,29 @@ use crate::core::system::virtual_screen_bounds;
 pub enum PickerOutcome {
     Pending,
     Picked(i32, i32),
+    PickedContinue(i32, i32),
     Cancelled,
 }
 
 pub struct CoordinatePicker {
     active: bool,
     opened_at: Instant,
+    last_pick_at: Instant,
     bounds: (i32, i32, i32, i32),
     prompt_label: Option<String>,
+    allow_continue: bool,
 }
 
 impl CoordinatePicker {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             active: false,
-            opened_at: Instant::now(),
+            opened_at: now,
+            last_pick_at: now,
             bounds: (0, 0, 1920, 1080),
             prompt_label: None,
+            allow_continue: false,
         }
     }
 
@@ -37,15 +43,27 @@ impl CoordinatePicker {
     }
 
     pub fn open(&mut self, label: Option<String>) {
+        self.open_with_continue(label, false);
+    }
+
+    pub fn open_with_continue(&mut self, label: Option<String>, allow_continue: bool) {
+        let now = Instant::now();
         self.bounds = virtual_screen_bounds().unwrap_or((0, 0, 1920, 1080));
-        self.opened_at = Instant::now();
+        self.opened_at = now;
+        self.last_pick_at = now;
         self.prompt_label = label;
+        self.allow_continue = allow_continue;
         self.active = true;
+    }
+
+    pub fn set_prompt_label(&mut self, label: Option<String>) {
+        self.prompt_label = label;
     }
 
     pub fn cancel(&mut self) {
         self.active = false;
         self.prompt_label = None;
+        self.allow_continue = false;
     }
 
     pub fn show(&mut self, ctx: &egui::Context, backend: &Arc<dyn InputBackend>) -> PickerOutcome {
@@ -74,6 +92,8 @@ impl CoordinatePicker {
 
         let mut outcome = PickerOutcome::Pending;
         let opened_at = self.opened_at;
+        let last_pick_at = self.last_pick_at;
+        let allow_continue = self.allow_continue;
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("klick_picker"), builder, |vctx, _class| {
             vctx.set_cursor_icon(CursorIcon::Crosshair);
@@ -95,14 +115,20 @@ impl CoordinatePicker {
                     .unwrap_or((0, 0))
             });
 
-            let ready = opened_at.elapsed() >= Duration::from_millis(140);
+            let ready = opened_at.elapsed() >= Duration::from_millis(140)
+                && last_pick_at.elapsed() >= Duration::from_millis(140);
             if ready {
                 if vctx.input(|i| i.pointer.secondary_clicked()) {
                     outcome = PickerOutcome::Cancelled;
                     return;
                 }
                 if vctx.input(|i| i.pointer.primary_clicked()) {
-                    outcome = PickerOutcome::Picked(global_pos.0, global_pos.1);
+                    let shift = allow_continue && vctx.input(|i| i.modifiers.shift);
+                    outcome = if shift {
+                        PickerOutcome::PickedContinue(global_pos.0, global_pos.1)
+                    } else {
+                        PickerOutcome::Picked(global_pos.0, global_pos.1)
+                    };
                     return;
                 }
             }
@@ -114,8 +140,8 @@ impl CoordinatePicker {
                     let painter = ui.painter();
                     let local_cur = vctx.input(|i| i.pointer.hover_pos()).unwrap_or(screen.center());
 
-                    let emerald = Color32::from_rgb(0x10, 0xA3, 0x7F);
-                    let line_col = Color32::from_rgba_unmultiplied(0x10, 0xA3, 0x7F, 185);
+                    let emerald = Color32::from_rgb(0x42, 0xE0, 0xB0);
+                    let line_col = Color32::from_rgba_unmultiplied(0x42, 0xE0, 0xB0, 185);
                     painter.line_segment(
                         [pos2(screen.min.x, local_cur.y), pos2(screen.max.x, local_cur.y)],
                         Stroke::new(1.0_f32, line_col),
@@ -126,7 +152,7 @@ impl CoordinatePicker {
                     );
                     let pulse = (opened_at.elapsed().as_secs_f32() * 4.5).sin() * 0.5 + 0.5;
                     let pulse_alpha = (145.0 * (1.0 - pulse * 0.65)).round() as u8;
-                    let pulse_col = Color32::from_rgba_unmultiplied(0x10, 0xB9, 0x81, pulse_alpha);
+                    let pulse_col = Color32::from_rgba_unmultiplied(0x44, 0xDC, 0xAC, pulse_alpha);
                     painter.circle_stroke(
                         local_cur,
                         12.0 + pulse * 6.0,
@@ -141,13 +167,18 @@ impl CoordinatePicker {
                     painter.circle_filled(local_cur, 2.5, Color32::WHITE);
 
                     // Cursor-anchored floating HUD pill (stays on the active monitor)
+                    let action_hint = if allow_continue {
+                        "Click to finish  ·  Shift+Click: add more  ·  Esc / Right-click"
+                    } else {
+                        "Click to pick  ·  Esc / Right-click"
+                    };
                     let hud_text = match &self.prompt_label {
                         Some(lbl) if !lbl.is_empty() => format!(
-                            "{lbl}  ·  X: {}  Y: {}  ·  Click to pick  ·  Esc / Right-click",
+                            "{lbl}  ·  X: {}  Y: {}  ·  {action_hint}",
                             global_pos.0, global_pos.1
                         ),
                         _ => format!(
-                            "X: {}  Y: {}  ·  Click to pick  ·  Esc / Right-click",
+                            "X: {}  Y: {}  ·  {action_hint}",
                             global_pos.0, global_pos.1
                         ),
                     };
@@ -188,9 +219,16 @@ impl CoordinatePicker {
                 });
         });
 
-        if !matches!(outcome, PickerOutcome::Pending) {
-            self.active = false;
-            self.prompt_label = None;
+        match outcome {
+            PickerOutcome::PickedContinue(_, _) => {
+                self.last_pick_at = Instant::now();
+            }
+            PickerOutcome::Picked(_, _) | PickerOutcome::Cancelled => {
+                self.active = false;
+                self.prompt_label = None;
+                self.allow_continue = false;
+            }
+            PickerOutcome::Pending => {}
         }
         outcome
     }

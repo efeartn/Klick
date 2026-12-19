@@ -291,15 +291,31 @@ pub fn number_field(
                             });
                         }
                         // egui may already have cleared focus before TextEdit sees Escape.
+                        let suppress_id = r.id.with("nf_surrendered");
                         if enabled && (r.has_focus() || r.lost_focus()) {
-                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            let suppressed = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<bool>(suppress_id).unwrap_or(false));
+                            if r.lost_focus() && !r.has_focus() && suppressed {
+                                ui.ctx().data_mut(|d| d.insert_temp(suppress_id, false));
+                            } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 action = FieldAction::Revert;
+                                let was_focused = r.has_focus();
                                 r.surrender_focus();
-                            } else if r.lost_focus()
-                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
+                                if was_focused {
+                                    ui.ctx().data_mut(|d| d.insert_temp(suppress_id, true));
+                                }
+                            } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 action = FieldAction::Commit;
+                                let was_focused = r.has_focus();
                                 r.surrender_focus();
+                                if was_focused {
+                                    ui.ctx().data_mut(|d| d.insert_temp(suppress_id, true));
+                                }
+                            } else if r.lost_focus() {
+                                action = FieldAction::Commit;
+                            } else if suppressed {
+                                ui.ctx().data_mut(|d| d.insert_temp(suppress_id, false));
                             }
                         }
                         inner_resp = Some(r);
@@ -811,5 +827,46 @@ mod tests {
             }
             assert_eq!(action, expected);
         }
+    }
+
+    #[test]
+    fn enter_does_not_emit_duplicate_commit_on_next_frame() {
+        let ctx = egui::Context::default();
+        let mut text = "10".to_string();
+        let mut actions = Vec::new();
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            if frame == 1 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (response, result, _) = number_field(
+                        ui,
+                        &Palette::DARK,
+                        "speed_dup",
+                        &mut text,
+                        74.0,
+                        allow_float,
+                        true,
+                        None,
+                    );
+                    if frame == 0 {
+                        response.request_focus();
+                    }
+                    actions.push(result);
+                });
+            });
+        }
+        assert_eq!(
+            actions,
+            vec![FieldAction::None, FieldAction::Commit, FieldAction::None]
+        );
     }
 }

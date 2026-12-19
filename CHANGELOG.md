@@ -2,6 +2,22 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.2.6] - 2026-12-19
+
+### Fixed
+- **Responsive Slow-Interval Corner Failsafe (`src/core/clicker.rs`)**: Sliced inter-click waits over `100 ms` into `100 ms` failsafe checks so moving to `(0, 0)` stops slow (`sec`/`min`) runs promptly instead of waiting for the full interval.
+- **Follow-Cursor Spread Self-Failsafe Guard (`src/core/clicker.rs`)**: Prevented Humanizer pixel spread from nudging a safe anchor into the top-left failsafe corner and self-stopping the run.
+- **Numeric Field Focus & Stepping (`src/ui/widgets.rs`, `src/ui/app.rs`)**: Suppressed the duplicate next-frame `lost_focus()` commit after `Enter`/`Escape`, fixed `step_float_buf` stepping down smoothly from `1` to `0.9` instead of jumping, and enforced unit-aware min/max bounds for `Field::Speed`.
+- **Updater Hardening (`src/core/updater.rs`)**: Removed partial download files on read/write errors and enforced a cumulative extracted size cap (`MAX_DOWNLOAD_BYTES`) in `safe_extract` to guard against zip bombs.
+- **Startup Banner Preservation (`src/ui/app.rs`)**: Avoided overwriting a `--profile` startup error banner with platform permission notices.
+
+### Added & Improved
+- **Rapid `Shift+Click` Sequence Picking & Chip Context Menu (`src/ui/picker.rs`, `src/ui/app.rs`)**: Added continuous multi-point picking (`Shift+Click` keeps the crosshair open until a regular click or `Esc`), right-click sequence chip menu (`Move earlier`, `Move later`, `Duplicate`, `Re-pick`, `Remove`), synced picker crosshair accent colors with `Palette::DARK`, widened the idle hotkey hint to 8 characters (`Mouse4`/`Mouse5`/`Space`), and added live preview + singular/plural grammar for `Fixed` count.
+- **Website Profile Builder Upgrade (`docs/index.html`, `docs/site.js`, `docs/style.css`)**: Added unit selector (`ms`/`sec`/`CPS`), repeat mode (`Fixed`/`Timer`/`Infinite`), mouse button (`Left`/`Right`/`Middle`), Humanizer preset toggle, estimated run duration, and a one-click **Copy JSON** button.
+
+### Optimized
+- Pre-allocated the click engine CPS timestamp queue (`reserve(64)`), removed per-frame `String` allocations in `render_footer`/`render_mini_hud`/`render_header`, reused `has_newer` for update tooltips, and gated telemetry/sequence hover tooltip formatting behind `hovered()`.
+
 ## [1.2.5] - 2026-12-13
 
 ### App

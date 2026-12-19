@@ -52,7 +52,7 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
 | Interval / CPS | Enter milliseconds, seconds, minutes or actions per second. The base interval ranges from 1 ms to one hour. Actual speed depends on the OS and target app. |
 | 1x / 2x | A repeat is one action. **2x** sends a pair per action, so five repeats produce ten clicks. Live CPS counts individual clicks. |
 | Infinite / Fixed / Timer | Stop manually, after a number of actions, or after 0.1 seconds to 24 hours. A stop can interrupt a pair. |
-| Fixed XY | Use **Pick** or type X and Y. Add more points with **+**. Klick cycles through the list, advancing once per action. **Start** runs immediately in this mode. |
+| Fixed XY | Use **Pick** or type X and Y. Add more points with **+** (**Shift+Click** to keep adding), and right-click sequence chips to reorder, duplicate, or remove. Klick cycles through the list, advancing once per action. **Start** runs immediately in this mode. |
 | Humanizer | Vary intervals, hold duration and pixel spread. The app shows when the requested hold exceeds the time available. |
 | Number fields | Up and Down adjust the value. Hold Shift for ten steps. Enter applies the value and Esc reverts the edit. |
 | Mini-HUD | Keep the controls on top while you work. Expand to restore the full window. |

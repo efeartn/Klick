@@ -99,6 +99,10 @@ h3 { font-size: 1.3rem; letter-spacing: -.03em }
 article p { margin: .85rem 0 0 }
 form, .packages a { display: grid; gap: 1rem; padding: clamp(1.25rem, 2.5vw, 2rem); border-radius: 18px }
 .inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 1rem }
+.check { display: flex; align-items: center; gap: .6rem; font-weight: 500; font-size: .88rem; color: var(--muted); cursor: pointer }
+.check input { width: 1rem; height: 1rem; margin: 0; padding: 0; accent-color: var(--accent); flex-shrink: 0 }
+.builder-actions { display: grid; grid-template-columns: 1.4fr 1fr; gap: .7rem }
+@media (max-width: 480px) { .builder-actions { grid-template-columns: minmax(0, 1fr) } }
 label { font-size: .9rem; font-weight: 600 }
 input, select { display: block; width: 100%; margin-top: .45rem; padding: .65rem; background: var(--bg); font-size: 1rem }
 output { color: var(--accent); font: 600 1rem/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere }

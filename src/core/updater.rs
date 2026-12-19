@@ -255,9 +255,14 @@ where
             let _ = fs::remove_file(&target);
             return Err("Download cancelled.".to_string());
         }
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("Stream read failed: {e}"))?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&target);
+                return Err(format!("Stream read failed: {e}"));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -267,8 +272,11 @@ where
             let _ = fs::remove_file(&target);
             return Err("Download exceeded size cap.".to_string());
         }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("Write error: {e}"))?;
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(format!("Write error: {e}"));
+        }
         hasher.update(&buf[..n]);
         on_progress(received, total);
     }
@@ -293,31 +301,60 @@ where
 }
 
 pub fn safe_extract(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    safe_extract_with_limit(zip_path, dest_dir, MAX_DOWNLOAD_BYTES)
+}
+
+fn safe_extract_with_limit(
+    zip_path: &Path,
+    dest_dir: &Path,
+    max_bytes: u64,
+) -> Result<(), String> {
     let file = File::open(zip_path).map_err(|e| format!("Could not open archive: {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|_| "Downloaded archive is corrupted.".to_string())?;
     fs::create_dir_all(dest_dir).map_err(|e| format!("Failed creating extract dir: {e}"))?;
+    let mut extracted_total: u64 = 0;
 
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|_| "Corrupted archive entry.".to_string())?;
         let rel = entry
             .enclosed_name()
             .ok_or_else(|| "Archive contains an unsafe path.".to_string())?
             .to_path_buf();
-        if rel.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+        if rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        }) {
             return Err("Archive contains an unsafe path.".to_string());
         }
         let out_path = dest_dir.join(&rel);
         if entry.is_dir() {
             fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
         } else {
+            let remaining = max_bytes.saturating_sub(extracted_total);
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             let mut out = File::create(&out_path).map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            let mut limited = entry.take(remaining.saturating_add(1));
+            let copied = match std::io::copy(&mut limited, &mut out) {
+                Ok(n) => n,
+                Err(e) => {
+                    drop(out);
+                    let _ = fs::remove_file(&out_path);
+                    return Err(e.to_string());
+                }
+            };
+            if copied > remaining {
+                drop(out);
+                let _ = fs::remove_file(&out_path);
+                return Err("Extracted archive exceeds maximum allowed size.".to_string());
+            }
+            extracted_total += copied;
         }
     }
     Ok(())
@@ -701,6 +738,26 @@ mod tests {
         assert!(!src.exists());
         assert!(log.contains("Update installed"), "unexpected log: {log}");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safe_extract_rejects_oversized_archive() {
+        let root = std::env::temp_dir().join(format!("klick-zipcap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("oversized.zip");
+        let out_dir = root.join("out");
+
+        let zf = File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(zf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("payload.bin", opts).unwrap();
+        zw.write_all(&[0x42u8; 1024]).unwrap();
+        zw.finish().unwrap();
+
+        let err = safe_extract_with_limit(&zip_path, &out_dir, 512).unwrap_err();
+        assert!(err.contains("maximum allowed size"), "unexpected err: {err}");
         let _ = fs::remove_dir_all(&root);
     }
 }

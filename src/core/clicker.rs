@@ -280,6 +280,7 @@ impl ClickEngine {
         {
             let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
             t.timestamps.clear();
+            t.timestamps.reserve(64);
             t.run_start = Some(Instant::now());
             t.last_elapsed_secs = 0.0;
         }
@@ -435,7 +436,14 @@ impl ClickEngine {
                         jitter_anchor = Some(cur);
                     }
                     if let Some((ax, ay)) = jitter_anchor {
-                        let (jx, jy) = jitter_point(&mut rng, ax, ay, s.position_jitter_px);
+                        let (mut jx, mut jy) = jitter_point(&mut rng, ax, ay, s.position_jitter_px);
+                        if check_corner
+                            && !is_in_failsafe_corner(ax, ay, CORNER_FAILSAFE_PX, virtual_origin)
+                            && is_in_failsafe_corner(jx, jy, CORNER_FAILSAFE_PX, virtual_origin)
+                        {
+                            jx = ax;
+                            jy = ay;
+                        }
                         last_jitter_pos = Some((jx, jy));
                         self.backend.move_to(jx, jy);
                     }
@@ -502,7 +510,29 @@ impl ClickEngine {
             if next_deadline + period < now {
                 next_deadline = now;
             }
-            if !stop.wait_until(limit(next_deadline)) {
+            let target_wake = limit(next_deadline);
+            if check_corner {
+                const SLOW_FAILSAFE_SLICE: Duration = Duration::from_millis(100);
+                loop {
+                    let now = Instant::now();
+                    if now >= target_wake {
+                        break;
+                    }
+                    let slice_end = (now + SLOW_FAILSAFE_SLICE).min(target_wake);
+                    if !stop.wait_until(slice_end) {
+                        break 'run;
+                    }
+                    if slice_end < target_wake {
+                        last_corner_check = Some(Instant::now());
+                        if self.backend.position().is_some_and(|(x, y)| {
+                            is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin)
+                        }) {
+                            reason = StopReason::Failsafe;
+                            break 'run;
+                        }
+                    }
+                }
+            } else if !stop.wait_until(target_wake) {
                 break;
             }
         }
@@ -935,5 +965,64 @@ mod tests {
             rx2.recv_timeout(Duration::from_secs(2)).unwrap(),
             StopReason::Failsafe
         );
+    }
+
+    #[test]
+    fn corner_failsafe_interrupts_slow_interval_wait() {
+        let backend = Arc::new(DummyBackend::new((300, 300)));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend.clone(),
+            Some(Arc::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        ));
+        assert!(engine.start(ClickSettings {
+            interval_ms: 5_000.0,
+            corner_failsafe: true,
+            ..Default::default()
+        }));
+        thread::sleep(Duration::from_millis(30));
+        backend.set_cursor((0, 0));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(600)),
+            Ok(StopReason::Failsafe)
+        );
+    }
+
+    #[test]
+    fn follow_cursor_spread_near_corner_does_not_self_failsafe() {
+        let backend = Arc::new(DummyBackend::new((4, 4)));
+        let (tx, rx) = mpsc::channel();
+        let engine = Arc::new(ClickEngine::with_backend(
+            backend.clone(),
+            Some(Arc::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        ));
+        assert!(engine.start(ClickSettings {
+            interval_ms: 1.0,
+            repeat_count: 40,
+            fixed_position: None,
+            humanize: true,
+            jitter_pct: 0.0,
+            hold_min_ms: 0.0,
+            hold_max_ms: 0.0,
+            position_jitter_px: 10,
+            corner_failsafe: true,
+            ..Default::default()
+        }));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(StopReason::Completed)
+        );
+        for ev in backend.events() {
+            if let DummyEvent::Move(x, y) = ev {
+                assert!(
+                    !is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, Some((0, 0))),
+                    "spread moved into failsafe corner: ({x}, {y})"
+                );
+            }
+        }
     }
 }
