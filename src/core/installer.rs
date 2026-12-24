@@ -1,19 +1,84 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::updater::{self, Asset, ReleaseInfo};
 use crate::meta::{APP_EXE, APP_NAME, SETUP_EXE};
 
-pub const SETUP_ASSET_NAME: &str = SETUP_EXE;
-
-pub fn default_install_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
+fn default_install_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
-        })
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Programs").join(APP_NAME)
+        .filter(|base| base.is_absolute())
+        .map(|base| base.join("Programs").join(APP_NAME))
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let mut buf = vec![0u16; 32768];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 || size <= 2 {
+        return None;
+    }
+    Some(OsString::from_wide(&buf[..size as usize / 2 - 1]))
+}
+
+#[cfg(windows)]
+fn setup_install_dir() -> Option<PathBuf> {
+    registration_value(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1",
+        "InstallLocation",
+    ).map(PathBuf::from)
+}
+
+// The first update to this version is applied by an older updater. Repair
+// only its exact uninstall command, and only from the installed executable.
+#[cfg(windows)]
+pub fn repair_portable_registration() {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+
+    let Some(dir) = default_install_dir() else {
+        return;
+    };
+    let exe = dir.join(APP_EXE);
+    if std::env::current_exe().ok().as_ref() != Some(&exe) {
+        return;
+    }
+    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick";
+    let name = "UninstallString";
+    let old = format!("cmd.exe /c rmdir /s /q \"{}\"", dir.display());
+    if registration_value(key, name).as_deref() != Some(std::ffi::OsStr::new(&old)) {
+        return;
+    }
+    let command = wide(&format!("\"{}\" --uninstall", exe.display()));
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            REG_SZ,
+            command.as_ptr().cast(),
+            (command.len() * 2) as u32,
+        );
+    }
 }
 
 pub fn is_installed_in_programs(exe_override: Option<&Path>) -> bool {
@@ -27,20 +92,23 @@ pub fn is_installed_in_programs(exe_override: Option<&Path>) -> bool {
             Err(_) => return false,
         },
     };
-    let mut candidates = vec![default_install_dir()];
+    let mut candidates: Vec<_> = default_install_dir().into_iter().collect();
+    #[cfg(windows)]
+    candidates.extend(setup_install_dir());
     for var in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = std::env::var_os(var) {
             candidates.push(PathBuf::from(root).join(APP_NAME));
         }
     }
-    candidates
-        .iter()
-        .any(|dir| path_starts_with_ci(&exe, dir))
+    candidates.iter().any(|dir| path_starts_with_ci(&exe, dir))
 }
 
 fn path_starts_with_ci(child: &Path, parent: &Path) -> bool {
     let c = child.to_string_lossy().to_ascii_lowercase();
-    let p = parent.to_string_lossy().to_ascii_lowercase();
+    let p = parent
+        .to_string_lossy()
+        .trim_end_matches(std::path::MAIN_SEPARATOR)
+        .to_ascii_lowercase();
     c == p || c.starts_with(&(p + std::path::MAIN_SEPARATOR_STR))
 }
 
@@ -51,30 +119,27 @@ pub fn can_install_portable() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    !exe.components()
-        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("target"))
-}
-
-pub fn find_local_installer() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(SETUP_ASSET_NAME);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+    #[cfg(windows)]
+    if setup_install_dir().is_some()
+        || default_install_dir().is_none_or(|dir| dir.join(APP_EXE).exists())
+    {
+        return false;
     }
-    None
+    !exe.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("target")
+    })
 }
 
 pub fn select_setup_asset(release: &ReleaseInfo) -> Option<&Asset> {
     release
         .assets
         .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(SETUP_ASSET_NAME))
+        .find(|a| a.name.eq_ignore_ascii_case(SETUP_EXE))
 }
 
-pub fn launch_exe(path: &Path) -> Result<(), String> {
+pub fn launch_exe(path: &Path) -> Result<std::process::Child, String> {
     #[cfg(target_os = "windows")]
     {
         use std::process::{Command, Stdio};
@@ -86,8 +151,7 @@ pub fn launch_exe(path: &Path) -> Result<(), String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Failed launching {}: {e}", path.display()))?;
-        Ok(())
+            .map_err(|e| format!("Failed launching {}: {e}", path.display()))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -96,215 +160,117 @@ pub fn launch_exe(path: &Path) -> Result<(), String> {
     }
 }
 
-pub fn download_and_launch_setup<F>(
-    on_progress: F,
-    cancel: &AtomicBool,
-) -> Result<PathBuf, String>
+pub fn download_and_launch_setup<F>(on_progress: F, cancel: &AtomicBool) -> Result<(), String>
 where
     F: FnMut(u64, u64),
 {
     let release = updater::fetch_latest()?;
     let asset = select_setup_asset(&release)
         .ok_or_else(|| format!("Release does not include {SETUP_EXE}."))?;
-    let workdir = std::env::temp_dir().join("klick-setup");
-    let setup_path = updater::download_asset(asset, &workdir, on_progress, cancel)?;
-    launch_exe(&setup_path)?;
-    Ok(setup_path)
+    if asset.sha256.is_none() {
+        return Err("The release has no setup checksum. Open Releases to install manually.".into());
+    }
+    let workdir = std::env::temp_dir().join(format!("klick-setup-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&workdir).map_err(|e| format!("Could not prepare setup folder: {e}"))?;
+    let result = updater::download_asset(asset, &workdir, on_progress, cancel).and_then(|path| {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Download cancelled.".into());
+        }
+        launch_exe(&path)
+    });
+    let cleanup = move || {
+        let _ = std::fs::remove_file(workdir.join(SETUP_EXE));
+        let _ = std::fs::remove_dir(&workdir);
+    };
+    match result {
+        Ok(mut child) => {
+            let _ = std::thread::Builder::new()
+                .name("Klick-SetupCleanup".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                    cleanup();
+                });
+            Ok(())
+        }
+        Err(err) => {
+            cleanup();
+            Err(err)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn portable_command(action: &str) -> Result<std::process::Command, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let windows = std::env::var_os("SystemRoot").ok_or("Windows folder unavailable.")?;
+    let system = PathBuf::from(windows).join("System32");
+    let mut cmd = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    // Never keep the install directory open while removing it.
+    cmd.current_dir(system)
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "{}\n{action}",
+            include_str!("../../installer/portable.ps1")
+        ))
+        .env(
+            "KLICK_SOURCE",
+            std::env::current_exe().map_err(|e| e.to_string())?,
+        )
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null());
+    Ok(cmd)
 }
 
 pub fn install_portable_to_programs(create_desktop_shortcut: bool) -> Result<PathBuf, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(windows)]
     {
-        use std::fs;
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        use crate::meta::VERSION;
-
-        let src_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let install_dir = default_install_dir();
-        fs::create_dir_all(&install_dir)
-            .map_err(|e| format!("Failed creating install dir: {e}"))?;
-
-        let dst_exe = install_dir.join(APP_EXE);
-        fs::copy(&src_exe, &dst_exe).map_err(|e| format!("Failed copying {APP_EXE}: {e}"))?;
-
-        let size_kb = fs::metadata(&dst_exe)
-            .map(|m| (m.len() / 1024).max(1) as u32)
-            .unwrap_or(4096);
-
-        write_uninstall_registry(&install_dir, &dst_exe, VERSION, size_kb)?;
-
-        let start_menu = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Microsoft\\Windows\\Start Menu\\Programs")
-            .join(APP_NAME);
-        let _ = fs::create_dir_all(&start_menu);
-        let start_lnk = start_menu.join(format!("{APP_NAME}.lnk"));
-
-        let mut ps = format!(
-            "$ws = New-Object -ComObject WScript.Shell; \
-             $s = $ws.CreateShortcut('{}'); \
-             $s.TargetPath = '{}'; \
-             $s.WorkingDirectory = '{}'; \
-             $s.IconLocation = '{},0'; \
-             $s.Save(); ",
-            ps_escape(&start_lnk),
-            ps_escape(&dst_exe),
-            ps_escape(&install_dir),
-            ps_escape(&dst_exe),
-        );
-        if create_desktop_shortcut {
-            if let Some(profile) = std::env::var_os("USERPROFILE") {
-                let desktop_lnk = PathBuf::from(profile)
-                    .join("Desktop")
-                    .join(format!("{APP_NAME}.lnk"));
-                ps.push_str(&format!(
-                    "$d = $ws.CreateShortcut('{}'); \
-                     $d.TargetPath = '{}'; \
-                     $d.WorkingDirectory = '{}'; \
-                     $d.IconLocation = '{},0'; \
-                     $d.Save();",
-                    ps_escape(&desktop_lnk),
-                    ps_escape(&dst_exe),
-                    ps_escape(&install_dir),
-                    ps_escape(&dst_exe),
-                ));
+        let dir = default_install_dir().ok_or("Windows app folder unavailable.")?;
+        let output = portable_command(
+            r#"
+            try { Install-Klick } catch {
+                [Console]::Error.WriteLine($_.Exception.Message)
+                exit 1
             }
+        "#,
+        )?
+        .env(
+            "KLICK_DESKTOP",
+            if create_desktop_shortcut { "1" } else { "0" },
+        )
+        .env("KLICK_VERSION", crate::meta::VERSION)
+        .output()
+        .map_err(|e| format!("Could not start setup: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Installation failed. {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
         }
-        let _ = Command::new("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-            .creation_flags(0x0800_0000)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-
-        cleanup_legacy_clickforge();
-
-        Ok(dst_exe)
+        Ok(dir.join(APP_EXE))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(windows))]
     {
         let _ = create_desktop_shortcut;
         Err("Windows Programs installation is only supported on Windows.".to_string())
     }
 }
 
-#[cfg(target_os = "windows")]
-fn cleanup_legacy_clickforge() {
-    use std::ffi::OsStr;
-    use std::fs;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
-
-    let local_base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local"))
-        });
-    if let Some(base) = local_base {
-        let legacy_dir = base.join("Programs").join("ClickForge");
-        if legacy_dir.is_dir() {
-            let _ = fs::remove_dir_all(legacy_dir);
+#[cfg(windows)]
+pub fn uninstall_portable() -> Result<(), String> {
+    // The helper must outlive this process so Windows releases Klick.exe.
+    portable_command(r#"
+        if ($shell.Popup('Remove Klick and its shortcuts? Your settings and saved profiles will be kept.', 0, 'Uninstall Klick', 292) -ne 6) { exit }
+        try {
+            Uninstall-Klick
+            $shell.Popup('Klick was removed.', 0, 'Uninstall Klick', 64) | Out-Null
+        } catch {
+            $shell.Popup(('Close Klick and try again. ' + $_.Exception.Message), 0, 'Could not remove Klick', 16) | Out-Null
         }
-    }
-
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let legacy_menu = PathBuf::from(appdata)
-            .join("Microsoft\\Windows\\Start Menu\\Programs")
-            .join("ClickForge");
-        if legacy_menu.is_dir() {
-            let _ = fs::remove_dir_all(legacy_menu);
-        }
-    }
-
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let legacy_desktop = PathBuf::from(profile)
-            .join("Desktop")
-            .join("ClickForge.lnk");
-        if legacy_desktop.is_file() {
-            let _ = fs::remove_file(legacy_desktop);
-        }
-    }
-
-    for reg_path in [
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickForge",
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6D7C4A-3A2B-4E1C-9D8A-1F2E3D4C5B6A}_is1",
-    ] {
-        let subkey: Vec<u16> = OsStr::new(reg_path)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        unsafe {
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr());
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn ps_escape(p: &Path) -> String {
-    p.to_string_lossy().replace('\'', "''")
-}
-
-#[cfg(target_os = "windows")]
-fn write_uninstall_registry(
-    install_dir: &Path,
-    dst_exe: &Path,
-    version: &str,
-    size_kb: u32,
-) -> Result<(), String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_DWORD, REG_SZ,
-    };
-
-    fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick");
-    let mut hkey: HKEY = std::ptr::null_mut();
-    let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut hkey) };
-    if status != 0 {
-        return Err(format!("Failed writing uninstall registry key (err {status})."));
-    }
-
-    let set_str = |name: &str, val: &str| unsafe {
-        let k = wide(name);
-        let v = wide(val);
-        RegSetValueExW(
-            hkey,
-            k.as_ptr(),
-            0,
-            REG_SZ,
-            v.as_ptr() as *const u8,
-            (v.len() * 2) as u32,
-        );
-    };
-    let set_dword = |name: &str, val: u32| unsafe {
-        let k = wide(name);
-        let bytes = val.to_le_bytes();
-        RegSetValueExW(hkey, k.as_ptr(), 0, REG_DWORD, bytes.as_ptr(), 4);
-    };
-
-    let dst_s = dst_exe.to_string_lossy();
-    let dir_s = install_dir.to_string_lossy();
-    set_str("DisplayName", APP_NAME);
-    set_str("DisplayVersion", version);
-    set_str("Publisher", "efeartn");
-    set_str("InstallLocation", &dir_s);
-    set_str("DisplayIcon", &format!("{dst_s},0"));
-    set_str(
-        "UninstallString",
-        &format!("cmd.exe /c rmdir /s /q \"{dir_s}\""),
-    );
-    set_dword("EstimatedSize", size_kb);
-    set_dword("NoModify", 1);
-    set_dword("NoRepair", 1);
-
-    unsafe { RegCloseKey(hkey) };
+    "#)?
+    .spawn()
+    .map_err(|e| format!("Could not start uninstall: {e}"))?;
     Ok(())
 }
 
@@ -312,9 +278,29 @@ fn write_uninstall_registry(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn portable_install_round_trip() {
+        let root =
+            std::env::temp_dir().join(format!("Klick's test {:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        let result = portable_command(include_str!("../../installer/test-portable.ps1"))
+            .unwrap()
+            .env("KLICK_TEST_ROOT", &root)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     #[test]
     fn programs_detection_works() {
-        let target = default_install_dir().join(APP_EXE);
+        let target = default_install_dir().unwrap_or_default().join(APP_EXE);
         assert!(is_installed_in_programs(Some(&target)));
         if cfg!(target_os = "windows") {
             let desktop = PathBuf::from(r"C:\Temp\Klick\Klick.exe");

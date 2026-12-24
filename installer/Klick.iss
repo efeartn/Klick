@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.2.6"
+  #define AppVersion "1.3.0"
 #endif
 
 #define AppName "Klick"
@@ -13,6 +13,8 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+VersionInfoVersion={#AppVersion}
+VersionInfoDescription={#AppName} Setup
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
@@ -21,7 +23,6 @@ DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename=Klick-Setup
 SetupIconFile=..\assets\icon.ico
@@ -29,51 +30,75 @@ UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
 Compression=lzma2/normal
 SolidCompression=yes
+#if VER >= EncodeVer(6, 6, 0)
+WizardStyle=modern dynamic
+#else
 WizardStyle=modern
-CloseApplications=force
+#endif
+CloseApplications=yes
 RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+WizardSelectTasks=Shortcuts
+SelectTasksDesc=Where would you like to open Klick?
+SelectTasksLabel2=Setup will add Klick to your Start menu. You can also add a desktop shortcut.
+ConfirmUninstall=Remove %1 and its shortcuts?%n%nYour Klick settings and saved profiles will be kept.
+
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "cleanlegacy"; Description: "Remove legacy ClickForge installation and shortcuts"; GroupDescription: "Cleanup:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "Optional shortcut"
 
 [Files]
 Source: "..\dist\{#AppName}\Klick.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
+[UninstallDelete]
+Type: files; Name: "{app}\{#AppExeName}.klbak"
+
 [Code]
+const
+  PortableKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick';
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  LegacyDir, LegacyStartMenu, LegacyDesktopLnk: string;
+  Location: string;
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('cleanlegacy') then
+  { Only retire a portable registration when Setup took over that exact copy. }
+  if (CurStep = ssPostInstall) and
+     RegQueryStringValue(HKCU, PortableKey, 'InstallLocation', Location) and
+     (CompareText(RemoveBackslashUnlessRoot(Location), ExpandConstant('{app}')) = 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, PortableKey);
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Exe: string;
+  Stream: TFileStream;
+begin
+  Exe := ExpandConstant('{app}\{#AppExeName}');
+  Result := True;
+  while FileExists(Exe) do
   begin
-    LegacyDir := ExpandConstant('{localappdata}\Programs\ClickForge');
-    if DirExists(LegacyDir) then
-      DelTree(LegacyDir, True, True, True);
-
-    LegacyStartMenu := ExpandConstant('{userprograms}\ClickForge');
-    if DirExists(LegacyStartMenu) then
-      DelTree(LegacyStartMenu, True, True, True);
-
-    LegacyDesktopLnk := ExpandConstant('{userdesktop}\ClickForge.lnk');
-    if FileExists(LegacyDesktopLnk) then
-      DeleteFile(LegacyDesktopLnk);
-
-    if RegKeyExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickForge') then
-      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClickForge');
-
-    if RegKeyExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6D7C4A-3A2B-4E1C-9D8A-1F2E3D4C5B6A}_is1') then
-      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F6D7C4A-3A2B-4E1C-9D8A-1F2E3D4C5B6A}_is1');
+    try
+      Stream := TFileStream.Create(Exe, fmOpenReadWrite or fmShareDenyNone);
+      Stream.Free;
+      Exit;
+    except
+      if SuppressibleMsgBox('Close Klick before uninstalling, then choose Retry.',
+        mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end;
   end;
 end;

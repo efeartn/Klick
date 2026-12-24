@@ -1,14 +1,8 @@
 <div align="center">
 
-<img src="assets/icon.png" width="72" alt="">
+<a href="https://efeartn.github.io/Klick/"><img src="docs/social-preview.png" alt="Klick, a free desktop auto-clicker for Windows, macOS and Linux. Preview of the app and its compact controls." width="100%"></a>
 
-# Klick
-
-**A free, open-source auto-clicker for Windows, macOS and Linux.**
-
-Follow the pointer or cycle through up to 32 targets. Set a count or timer, monitor live speed, and stop with **Esc**.
-
-[Website](https://efeartn.github.io/Klick/) · [Profile builder](https://efeartn.github.io/Klick/#planner) · [Latest release](https://github.com/efeartn/Klick/releases/latest) · [Changelog](CHANGELOG.md)
+**[Download](#download)** &nbsp; · &nbsp; [Quick start](#try-five-clicks) &nbsp; · &nbsp; [Profile builder](https://efeartn.github.io/Klick/#planner) &nbsp; · &nbsp; [Website](https://efeartn.github.io/Klick/) &nbsp; · &nbsp; [Changelog](CHANGELOG.md)
 
 [![Build and release](https://github.com/efeartn/Klick/actions/workflows/build.yml/badge.svg)](https://github.com/efeartn/Klick/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/efeartn/Klick?color=047458)](https://github.com/efeartn/Klick/releases/latest)
@@ -16,16 +10,34 @@ Follow the pointer or cycle through up to 32 targets. Set a count or timer, moni
 
 </div>
 
+Klick repeats mouse clicks at a pace you choose. Follow the pointer or cycle through up to 32 targets. Stop after a count, set a timer, or press **Esc** at any time.
+
 ## Download
 
-| Platform | Latest package | First launch |
+| Platform | Latest package | Getting started |
 | --- | --- | --- |
-| Windows | [Klick-Setup.exe](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe) | Install for the current user in `%LOCALAPPDATA%\Programs\Klick`. |
-| Windows portable | [Klick-Windows.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip) | Extract and run `Klick.exe`. Choose **Setup** later to install. |
-| macOS | [Klick-macOS.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip) | Unzip `Klick.app`. Enable Klick under **System Settings → Privacy & Security → Accessibility** for global controls. |
-| Linux | [Klick-Linux.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip) | Extract and run `./Klick`. See [Linux setup](#linux-setup) for Wayland and X11. |
+| **Windows** | [Klick-Setup.exe](https://github.com/efeartn/Klick/releases/latest/download/Klick-Setup.exe) | Install for your account and launch from the Start menu. |
+| **Windows portable** | [Klick-Windows.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-Windows.zip) | Extract and run `Klick.exe`. No installation required. |
+| **macOS** | [Klick-macOS.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-macOS.zip) | Unzip `Klick.app` and allow Accessibility access for hotkeys. |
+| **Linux** | [Klick-Linux.zip](https://github.com/efeartn/Klick/releases/latest/download/Klick-Linux.zip) | Extract and run `./Klick`. See [X11 and Wayland setup](#linux-setup). |
 
-Release packages are unsigned. Check the [tagged source and assets](https://github.com/efeartn/Klick/releases/latest) and [build logs](https://github.com/efeartn/Klick/actions/workflows/build.yml) if your system warns about a download.
+<details>
+<summary><strong>Windows installation, upgrades and removal</strong></summary>
+
+The installer defaults to `%LOCALAPPDATA%\Programs\Klick`. It adds a Start menu shortcut and lets you choose whether to add a desktop shortcut. For a fresh installation, the portable app’s **Setup** button can install the extracted copy offline. Use the wizard to upgrade or repair an existing installation.
+
+To uninstall, close Klick and choose **Settings → Apps → Installed apps → Klick → Uninstall**. Your [settings and profiles](#settings-and-updates) stay in place. If you only extracted the ZIP, close Klick and delete the extracted copy.
+
+</details>
+
+<details>
+<summary><strong>macOS permissions and unsigned builds</strong></summary>
+
+On macOS, open **System Settings → Privacy & Security → Accessibility** and enable Klick for global controls. Reopen Klick and test the hotkey.
+
+Release packages are unsigned. Check the [tagged source and assets](https://github.com/efeartn/Klick/releases/latest) and [build logs](https://github.com/efeartn/Klick/actions/workflows/build.yml) if your system warns about a download. You can also [build from source](#build-from-source).
+
+</details>
 
 ## Try five clicks
 
@@ -35,6 +47,20 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
 
 **Esc stops a run.** Test your hotkey before using Infinite mode. Where Klick can read the pointer, it also checks the top-left corner before actions. The corner check is disabled for fixed targets in or near that corner, including their configured spread.
 
+[Open these settings in the profile builder →](https://efeartn.github.io/Klick/#planner)
+
+## Common tasks
+
+| I want to… | In Klick |
+| --- | --- |
+| Click only while holding a key | Set **Trigger** to **Hold**, then hold **F6**. Release to stop. |
+| Alternate between two positions | Choose **Fixed XY → Pick**, Shift-click the first point and click the second. Set a fixed count of **2** to visit each once. |
+| Run for 30 seconds | Set **Repeat → Timer** to **30 sec**. Choose an interval and test the stop hotkey first. |
+| Keep the controls out of the way | Switch to **Mini-HUD** for a compact strip with the counter, speed and stop button. |
+
+<details>
+<summary>View the full app, Mini-HUD and target sequence</summary>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/app-light.png">
@@ -43,6 +69,12 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
   <br><br>
   <img src="docs/screenshots/mini-hud.png" width="348" alt="Always-on-top Mini-HUD with CPS, status and start controls">
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/sequence.png" width="414" alt="Five double-clicks across two fixed targets">
+</p>
+
+</details>
 
 ## Controls
 
@@ -57,20 +89,11 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
 | Number fields | Up and Down adjust the value. Hold Shift for ten steps. Enter applies the value and Esc reverts the edit. |
 | Mini-HUD | Keep the controls on top while you work. Expand to restore the full window. |
 
-<details>
-<summary>See a two-target sequence, Windows setup and update preview</summary>
-
-![Five double-clicks across two fixed targets](docs/screenshots/sequence.png)
-
-[Windows setup](docs/screenshots/setup-prompt.png) · [Update preview](docs/screenshots/update-prompt.png)
-
-</details>
-
 ## Profiles
 
 **Default** resets to 10 ms and Follow Cursor. **Fast** targets 500 CPS. **Humanized** targets 12 CPS with timing variation, 18–42 ms holds and 2 px spread. Fast and Humanized keep your current target mode. Edits and imports replace **Custom**, so export it first if you want to keep it.
 
-Use the arrows beside **Preset** to copy or import JSON. The [profile builder](https://efeartn.github.io/Klick/#planner) creates a fixed run in your browser. This example matches the five-click walkthrough.
+Use the arrows beside **Preset** to copy or import JSON. The [profile builder](https://efeartn.github.io/Klick/#planner) previews fixed, timed and infinite runs in your browser. This example matches the five-click walkthrough.
 
 ```json
 {
@@ -85,7 +108,7 @@ Use the arrows beside **Preset** to copy or import JSON. The [profile builder](h
 }
 ```
 
-Save as `klick.json` and launch from the folder containing the executable and profile. On Windows PowerShell use `.\Klick.exe` in place of `./Klick`.
+Save the example as `klick.json` and launch from the folder containing the executable and profile. On Windows PowerShell use `.\Klick.exe` in place of `./Klick`.
 
 ```sh
 ./Klick --profile klick.json

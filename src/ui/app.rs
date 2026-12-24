@@ -176,7 +176,8 @@ enum AppEvent {
     UpdateExtracting,
     UpdateReady(PathBuf, PathBuf, ReleaseInfo),
     SetupProgress(u64, u64),
-    SetupDone(&'static str, PathBuf),
+    SetupInstalled(PathBuf),
+    SetupLaunched,
     SetupError(String),
 }
 
@@ -215,7 +216,6 @@ enum ModalDialog {
     },
     SetupPrompt {
         create_desktop_shortcut: bool,
-        has_local: bool,
         portable_ok: bool,
     },
     ProfileIO {
@@ -441,7 +441,6 @@ impl KlickApp {
         let modal = match opts.preview_dialog.as_deref() {
             Some("setup") => Some(ModalDialog::SetupPrompt {
                 create_desktop_shortcut: true,
-                has_local: false,
                 portable_ok: false,
             }),
             Some("update") => {
@@ -450,7 +449,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Shift+Click rapid multi-point picking & chip context menu\n- Responsive corner failsafe during slow intervals\n- Unit-aware speed stepping & expanded profile builder".to_string(),
+                    notes: "### Highlights\n- Simpler Windows setup and safer uninstall\n- Improved downloads and mobile navigation\n- More accurate profile previews and minute intervals".to_string(),
                     assets: vec![],
                 };
                 let formatted_notes = updater::format_release_notes(&release.notes);
@@ -1203,33 +1202,33 @@ impl KlickApp {
                         }
                     }
                 }
-                AppEvent::SetupDone(kind, path) => {
+                AppEvent::SetupInstalled(path) => {
+                    self.setup_busy = false;
+                    self.installed_in_programs = true;
+                    self.installed_exe_path = Some(path);
+                    self.banner = Some(BannerState {
+                        title: format!("{APP_NAME} installed for your account"),
+                        detail: "Available in the Start menu and Installed Apps.".to_string(),
+                        tone: BannerTone::Accent,
+                        progress: None,
+                        actions: vec![
+                            ("Dismiss", BannerAction::Dismiss, false),
+                            ("Launch Installed", BannerAction::LaunchInstalled, true),
+                        ],
+                        auto_hide_at: None,
+                    });
+                }
+                AppEvent::SetupLaunched => {
                     self.setup_busy = false;
                     self.transfer_cancel = None;
-                    if kind == "portable" {
-                        self.installed_in_programs = true;
-                        self.installed_exe_path = Some(path);
-                        self.banner = Some(BannerState {
-                            title: format!("{APP_NAME} installed to Windows Programs"),
-                            detail: "Available in Start Menu and Installed Apps.".to_string(),
-                            tone: BannerTone::Accent,
-                            progress: None,
-                            actions: vec![
-                                ("Dismiss", BannerAction::Dismiss, false),
-                                ("Launch Installed", BannerAction::LaunchInstalled, true),
-                            ],
-                            auto_hide_at: None,
-                        });
-                    } else {
-                        self.banner = Some(BannerState {
-                            title: "Setup wizard started".to_string(),
-                            detail: format!("Follow {APP_NAME} Setup to finish installing."),
-                            tone: BannerTone::Accent,
-                            progress: None,
-                            actions: vec![("Dismiss", BannerAction::Dismiss, false)],
-                            auto_hide_at: Some(Instant::now() + Duration::from_secs(5)),
-                        });
-                    }
+                    self.banner = Some(BannerState {
+                        title: "Setup wizard started".to_string(),
+                        detail: format!("Follow {APP_NAME} Setup to finish installing."),
+                        tone: BannerTone::Accent,
+                        progress: None,
+                        actions: vec![("Dismiss", BannerAction::Dismiss, false)],
+                        auto_hide_at: Some(Instant::now() + Duration::from_secs(5)),
+                    });
                 }
                 AppEvent::SetupError(msg) => {
                     self.setup_busy = false;
@@ -1269,7 +1268,9 @@ impl KlickApp {
         if let Some(when) = self.startup_check_at {
             if Instant::now() >= when {
                 self.startup_check_at = None;
-                self.check_for_updates(false, ctx);
+                if !matches!(self.modal, Some(ModalDialog::SetupPrompt { .. })) {
+                    self.check_for_updates(false, ctx);
+                }
             }
         }
         if !self.platform_warnings_checked {
@@ -1290,7 +1291,7 @@ impl KlickApp {
     }
 
     fn check_for_updates(&mut self, manual: bool, ctx: &egui::Context) {
-        if self.update_busy || self.applying_update {
+        if self.update_busy || self.setup_busy || self.applying_update {
             return;
         }
         if manual {
@@ -1484,8 +1485,7 @@ impl KlickApp {
                 if let Some(c) = &self.transfer_cancel {
                     c.store(true, std::sync::atomic::Ordering::Release);
                 }
-                self.update_busy = false;
-                self.setup_busy = false;
+                // Wait for the worker to acknowledge cancellation before starting another transfer.
                 self.banner = None;
             }
             BannerAction::OpenReleases => {
@@ -1513,101 +1513,65 @@ impl KlickApp {
         &mut self,
         ctx: &egui::Context,
         desktop_shortcut: bool,
-        has_local: bool,
         portable_ok: bool,
     ) {
         self.modal = None;
-        if self.setup_busy {
+        if self.setup_busy || self.update_busy || self.applying_update {
             return;
         }
-        if has_local {
-            if let Some(path) = installer::find_local_installer() {
-                match installer::launch_exe(&path) {
-                    Ok(()) => {
-                        self.banner = Some(BannerState {
-                            title: format!("Launched {APP_NAME} Setup"),
-                            detail: "Follow the Windows installer wizard to complete setup."
-                                .to_string(),
-                            tone: BannerTone::Accent,
-                            progress: None,
-                            actions: vec![("Dismiss", BannerAction::Dismiss, false)],
-                            auto_hide_at: Some(Instant::now() + Duration::from_secs(5)),
-                        });
-                    }
-                    Err(e) => {
-                        let _ = self.events_tx.send(AppEvent::SetupError(e));
-                    }
-                }
-                return;
-            }
-        }
-
         self.setup_busy = true;
         let tx = self.events_tx.clone();
         let repaint = ctx.clone();
-        if portable_ok {
-            self.banner = Some(BannerState {
-                title: format!("Installing {APP_NAME} to Programs..."),
-                detail: "Creating Start Menu & Installed Apps entries".to_string(),
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.banner = Some(if portable_ok {
+            BannerState {
+                title: format!("Installing {APP_NAME}..."),
+                detail: "Adding shortcuts and registering with Windows.".to_string(),
                 tone: BannerTone::Accent,
-                progress: Some(0.5),
+                progress: None,
                 actions: vec![],
                 auto_hide_at: None,
-            });
-            thread::Builder::new()
-                .name("Klick-Setup".to_string())
-                .spawn(move || {
-                    match installer::install_portable_to_programs(desktop_shortcut) {
-                        Ok(p) => {
-                            let _ = tx.send(AppEvent::SetupDone("portable", p));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(AppEvent::SetupError(e));
-                        }
-                    }
-                    repaint.request_repaint();
-                })
-                .ok();
-            return;
-        }
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.transfer_cancel = Some(Arc::clone(&cancel));
-        self.banner = Some(BannerState {
-            title: format!("Downloading {SETUP_EXE}..."),
-            detail: "Connecting to GitHub Releases...".to_string(),
-            tone: BannerTone::Accent,
-            progress: Some(0.0),
-            actions: vec![("Cancel", BannerAction::CancelTransfer, false)],
-            auto_hide_at: None,
+            }
+        } else {
+            self.transfer_cancel = Some(Arc::clone(&cancel));
+            BannerState {
+                title: format!("Downloading {SETUP_EXE}..."),
+                detail: "Connecting to GitHub Releases...".to_string(),
+                tone: BannerTone::Accent,
+                progress: Some(0.0),
+                actions: vec![("Cancel", BannerAction::CancelTransfer, false)],
+                auto_hide_at: None,
+            }
         });
-        thread::Builder::new()
-            .name("Klick-SetupDownload".to_string())
+        let worker = thread::Builder::new()
+            .name("Klick-Setup".to_string())
             .spawn(move || {
-                let mut last_emit = Instant::now();
-                let res = installer::download_and_launch_setup(
-                    |got, total| {
-                        if last_emit.elapsed() >= Duration::from_millis(60)
-                            || (total > 0 && got >= total)
-                        {
-                            last_emit = Instant::now();
-                            let _ = tx.send(AppEvent::SetupProgress(got, total));
-                            repaint.request_repaint();
-                        }
-                    },
-                    &cancel,
-                );
-                match res {
-                    Ok(p) => {
-                        let _ = tx.send(AppEvent::SetupDone("wizard", p));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(AppEvent::SetupError(e));
-                    }
-                }
+                let result = if portable_ok {
+                    installer::install_portable_to_programs(desktop_shortcut)
+                        .map(AppEvent::SetupInstalled)
+                } else {
+                    let mut last_emit = Instant::now();
+                    installer::download_and_launch_setup(
+                        |got, total| {
+                            if last_emit.elapsed() >= Duration::from_millis(60)
+                                || (total > 0 && got >= total)
+                            {
+                                last_emit = Instant::now();
+                                let _ = tx.send(AppEvent::SetupProgress(got, total));
+                                repaint.request_repaint();
+                            }
+                        },
+                        &cancel,
+                    )
+                    .map(|()| AppEvent::SetupLaunched)
+                };
+                let _ = tx.send(result.unwrap_or_else(AppEvent::SetupError));
                 repaint.request_repaint();
-            })
-            .ok();
+            });
+        if let Err(err) = worker {
+            let _ = self.events_tx.send(AppEvent::SetupError(err.to_string()));
+            ctx.request_repaint();
+        }
     }
 
     fn render_status(&self, ui: &mut Ui, p: &Palette, active: bool) {
@@ -1652,7 +1616,10 @@ impl KlickApp {
                 self.render_status(ui, p, active);
 
                 if cfg!(target_os = "windows") && !self.installed_in_programs {
-                    let enabled = !self.setup_busy && !active && self.pending_start_at.is_none();
+                    let enabled = !self.setup_busy
+                        && !self.update_busy
+                        && !active
+                        && self.pending_start_at.is_none();
                     let btn = ghost_button(ui, p, "Setup", Vec2::new(50.0, 28.0), enabled);
                     if btn
                         .on_hover_text("Install Klick to Windows Programs")
@@ -1661,7 +1628,6 @@ impl KlickApp {
                         self.cancel_hotkey_recording();
                         self.modal = Some(ModalDialog::SetupPrompt {
                             create_desktop_shortcut: true,
-                            has_local: installer::find_local_installer().is_some(),
                             portable_ok: installer::can_install_portable(),
                         });
                     }
@@ -2990,7 +2956,7 @@ impl KlickApp {
         };
 
         let mut next_modal: Option<ModalDialog> = None;
-        let mut pending_setup_run: Option<(bool, bool, bool)> = None;
+        let mut pending_setup_run: Option<(bool, bool)> = None;
         let mut pending_update_start = false;
         let mut pending_skip_ver: Option<String> = None;
         let mut pending_profile_import: Option<String> = None;
@@ -3151,26 +3117,19 @@ impl KlickApp {
                 }
                 ModalDialog::SetupPrompt {
                     mut create_desktop_shortcut,
-                    has_local,
                     portable_ok,
                 } => {
-                    let (subhead, action_lbl, detail) = if has_local {
+                    let (subhead, action_lbl, detail) = if portable_ok {
                         (
-                            format!("Run the included {APP_NAME} Setup wizard to install into Windows Programs."),
-                            "Run Setup Wizard",
-                            format!("Installs per-user to %LOCALAPPDATA%\\Programs\\{APP_NAME} (no admin prompt required)."),
-                        )
-                    } else if portable_ok {
-                        (
-                            format!("Install this portable {APP_NAME} build into your Windows Programs folder."),
+                            format!("Install this copy of {APP_NAME} for your Windows account."),
                             "Install to Programs",
-                            format!("Adds {APP_NAME} to Start Menu and Installed Apps with automatic updates enabled."),
+                            format!("Adds {APP_NAME} to the Start menu and Installed Apps. Uninstalling keeps your settings."),
                         )
                     } else {
                         (
-                            format!("Download and run the official {SETUP_EXE} installer to add {APP_NAME} to Windows Programs."),
+                            format!("Download {SETUP_EXE} from GitHub and open the setup wizard."),
                             "Download Setup",
-                            format!("Installs per-user to %LOCALAPPDATA%\\Programs\\{APP_NAME} (no admin prompt required)."),
+                            "Setup installs for your account and keeps your settings.".to_string(),
                         )
                     };
 
@@ -3201,9 +3160,9 @@ impl KlickApp {
                             .color(p.text_faint),
                     );
 
-                    if portable_ok && !has_local {
+                    if portable_ok {
                         ui.add_space(8.0);
-                        ui.checkbox(&mut create_desktop_shortcut, "Create Desktop shortcut");
+                        ui.checkbox(&mut create_desktop_shortcut, "Create a desktop shortcut");
                     }
 
                     ui.add_space(14.0);
@@ -3225,7 +3184,7 @@ impl KlickApp {
                             .clicked()
                             {
                                 pending_setup_run =
-                                    Some((create_desktop_shortcut, has_local, portable_ok));
+                                    Some((create_desktop_shortcut, portable_ok));
                                 keep = false;
                             }
                             if ghost_button(ui, p, "Cancel", Vec2::new(82.0, 32.0), true).clicked()
@@ -3237,7 +3196,6 @@ impl KlickApp {
                     if keep {
                         next_modal = Some(ModalDialog::SetupPrompt {
                             create_desktop_shortcut,
-                            has_local,
                             portable_ok,
                         });
                     }
@@ -3382,8 +3340,8 @@ impl KlickApp {
         if pending_update_start {
             self.start_update_install(ctx);
         }
-        if let Some((desk, local, portable)) = pending_setup_run {
-            self.run_windows_setup(ctx, desk, local, portable);
+        if let Some((desk, portable)) = pending_setup_run {
+            self.run_windows_setup(ctx, desk, portable);
         }
     }
 }

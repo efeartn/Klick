@@ -2,6 +2,18 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.3.0] - 2026-12-24
+
+### Windows setup and removal
+- Removed the ClickForge cleanup option and automatic cleanup from portable setup. Both installers leave ClickForge alone.
+- Simplified per-user setup and clarified which shortcuts and settings are kept. The uninstaller waits for you to close Klick before removing it.
+- Fixed portable uninstall leaving shortcuts and an Installed Apps entry behind. It removes Klick files individually and keeps unrelated files in the same folder.
+- Fixed setup and updates interfering with each other. The portable app now checks downloaded setup files against the release checksum and no longer runs a neighboring executable based on its filename.
+
+### Website and documentation
+- Moved downloads ahead of the walkthrough, added mobile navigation and expanded the Windows setup and removal guide.
+- Added minute intervals and a reset button to the profile builder. Fixed the timing preview counting an extra interval after the last action and hidden fields blocking valid exports.
+
 ## [1.2.6] - 2026-12-19
 
 ### Fixed

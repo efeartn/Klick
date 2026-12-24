@@ -525,10 +525,12 @@ if ($swapped) {
         )) {
             try {
                 $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subPath, $true)
-                if ($regKey) {
+                if (!$regKey) { continue }
+                try {
+                    $location = [string]$regKey.GetValue('InstallLocation')
+                    if ($location.TrimEnd('\') -ne $dstDir.TrimEnd('\')) { continue }
                     $regKey.SetValue('DisplayVersion', $newVer)
-                    $regKey.Close()
-                }
+                } finally { $regKey.Close() }
             } catch {}
         }
     }

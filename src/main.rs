@@ -82,6 +82,24 @@ fn load_startup_icons() -> (Option<egui::IconData>, Option<egui::ColorImage>) {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|arg| arg == "--uninstall") {
+        if let Err(err) = core::installer::uninstall_portable() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+            let message: Vec<_> = err.encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    message.as_ptr(),
+                    windows_sys::core::w!("Uninstall Klick"),
+                    MB_ICONERROR,
+                );
+            }
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let _ = writeln!(
             std::io::stdout(),
@@ -104,6 +122,8 @@ fn main() -> eframe::Result<()> {
         std::process::exit(code);
     }
 
+    #[cfg(windows)]
+    core::installer::repair_portable_registration();
     cleanup_update_backups();
 
     let mut preview_theme: Option<String> = None;
