@@ -39,12 +39,14 @@ pub struct ProfileSettings {
     #[serde(default = "default_duration_unit")]
     pub duration_unit: String, // sec | min | hr
     pub button: String,        // left | right | middle
-    pub click_type: String,    // single | double
+    pub click_type: String,    // single | double | hold
     pub position_mode: String, // cursor | fixed
     pub fixed_x: i32,
     pub fixed_y: i32,
     #[serde(default)]
     pub points: Vec<(i32, i32)>,
+    #[serde(default)]
+    pub sequence_random: bool,
     pub humanize: bool,
     pub jitter_pct: f64,
     pub hold_min_ms: f64,
@@ -67,6 +69,7 @@ impl Default for ProfileSettings {
             fixed_x: 0,
             fixed_y: 0,
             points: Vec::new(),
+            sequence_random: false,
             humanize: false,
             jitter_pct: 15.0,
             hold_min_ms: 18.0,
@@ -103,7 +106,7 @@ impl ProfileSettings {
         if !matches!(self.button.as_str(), "left" | "right" | "middle") {
             self.button = "left".to_string();
         }
-        if !matches!(self.click_type.as_str(), "single" | "double") {
+        if !matches!(self.click_type.as_str(), "single" | "double" | "hold") {
             self.click_type = "single".to_string();
         }
         if !matches!(self.position_mode.as_str(), "cursor" | "fixed") {
@@ -196,6 +199,9 @@ impl ProfileSettings {
                 }
             }
         }
+        if let Some(v) = obj.get("sequence_random").and_then(Value::as_bool) {
+            out.sequence_random = v;
+        }
         if let Some(v) = obj.get("humanize").and_then(Value::as_bool) {
             out.humanize = v;
         }
@@ -240,13 +246,14 @@ impl ProfileSettings {
             "middle" => "Middle",
             _ => "Left",
         };
-        let cadence = if self.click_type == "double" {
-            "2x"
-        } else {
-            "1x"
+        let is_hold = self.click_type == "hold";
+        let cadence = match self.click_type.as_str() {
+            "double" => "2x",
+            "hold" => "Hold",
+            _ => "1x",
         };
         let repeat = match self.repeat_mode.as_str() {
-            "fixed" => format!("Fixed {}", self.repeat_count),
+            "fixed" if !is_hold => format!("Fixed {}", self.repeat_count),
             "timer" => format!(
                 "Timer {} {}",
                 fmt_number(self.duration_value),
@@ -254,15 +261,23 @@ impl ProfileSettings {
             ),
             _ => "Infinite".to_string(),
         };
-        let mut parts = vec![rate, format!("{btn} {cadence}"), repeat];
+        let mut parts = if is_hold {
+            vec![format!("{btn} {cadence}"), repeat]
+        } else {
+            vec![rate, format!("{btn} {cadence}"), repeat]
+        };
         if self.position_mode == "fixed" {
             if self.points.len() >= 2 {
-                parts.push(format!("{} pts", self.points.len()));
+                if self.sequence_random {
+                    parts.push(format!("{} pts (random)", self.points.len()));
+                } else {
+                    parts.push(format!("{} pts", self.points.len()));
+                }
             } else {
                 parts.push(format!("({}, {})", self.fixed_x, self.fixed_y));
             }
         }
-        if self.humanize {
+        if self.humanize && !is_hold {
             parts.push("Humanized".to_string());
         }
         parts.join(" · ")
@@ -438,6 +453,7 @@ impl AppConfig {
                     s.speed_unit = "ms".into();
                     s.position_mode = "cursor".into();
                     s.points.clear();
+                    s.sequence_random = false;
                 } else {
                     s.speed_value = if s.humanize { 12.0 } else { 500.0 };
                     s.speed_unit = "cps".into();
@@ -468,7 +484,7 @@ impl AppConfig {
     }
 
     pub fn import_profile_json(&mut self, raw: &str) -> Result<(), String> {
-        const PROFILE_KEYS: [&str; 17] = [
+        const PROFILE_KEYS: [&str; 18] = [
             "speed_value",
             "speed_unit",
             "repeat_mode",
@@ -481,6 +497,7 @@ impl AppConfig {
             "fixed_x",
             "fixed_y",
             "points",
+            "sequence_random",
             "humanize",
             "jitter_pct",
             "hold_min_ms",
@@ -628,6 +645,17 @@ mod tests {
         assert_eq!(cfg2.settings.hold_max_ms, 0.0);
 
         assert!(cfg2.import_profile_json(r#"{"foo": 1}"#).is_err());
+
+        // Hold cadence & random sequence order round-trip cleanly.
+        cfg.settings.click_type = "hold".to_string();
+        cfg.settings.sequence_random = true;
+        assert!(cfg.settings.summary().contains("Left Hold"));
+        assert!(cfg.settings.summary().contains("(random)"));
+        let hold_json = cfg.export_profile_json().unwrap();
+        let mut cfg3 = AppConfig::default();
+        cfg3.import_profile_json(&hold_json).unwrap();
+        assert_eq!(cfg3.settings.click_type, "hold");
+        assert!(cfg3.settings.sequence_random);
     }
 
     #[test]

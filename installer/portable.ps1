@@ -89,9 +89,20 @@ function Uninstall-Klick {
             $path
         }
     }
-    # A running instance locks the executable. Leave the registration intact
-    # so the user can close Klick and retry.
-    [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Dispose()
+    # A running instance locks the executable. Retry briefly so a freshly exiting
+    # `--uninstall` parent process releases its handle cleanly before failing.
+    $unlocked = $false
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+            [IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Dispose()
+            $unlocked = $true
+            break
+        } catch [IO.IOException] {
+            if ($attempt -eq 4) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    if (!$unlocked) { throw 'Klick is still running.' }
     [IO.File]::Delete("$exe.klbak")
     foreach ($path in $owned) { [IO.File]::Delete($path) }
     [IO.File]::Delete($exe)

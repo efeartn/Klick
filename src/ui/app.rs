@@ -126,6 +126,7 @@ struct LayoutSig {
 enum ClickCadence {
     Single,
     Double,
+    Hold,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,7 +450,7 @@ impl KlickApp {
                     version: updater::current_version(),
                     title: format!("v{VERSION}"),
                     page_url: updater::releases_page_url(),
-                    notes: "### Highlights\n- Simpler Windows setup and safer uninstall\n- Improved downloads and mobile navigation\n- More accurate profile previews and minute intervals".to_string(),
+                    notes: "### Highlights\n- Continuous Hold button mode (1x / 2x / Hold)\n- Random & reverse multi-point sequence order\n- Unified Shift+Click picking & startup update toggle".to_string(),
                     assets: vec![],
                 };
                 let formatted_notes = updater::format_release_notes(&release.notes);
@@ -842,7 +843,8 @@ impl KlickApp {
             interval_ms: s.interval_ms(),
             button: MouseButton::from_str_lossy(&s.button),
             double_click: s.click_type == "double",
-            repeat_count: if s.repeat_mode == "fixed" {
+            hold_button: s.click_type == "hold",
+            repeat_count: if s.repeat_mode == "fixed" && s.click_type != "hold" {
                 s.repeat_count
             } else {
                 0
@@ -854,6 +856,7 @@ impl KlickApp {
             },
             fixed_position,
             sequence_points,
+            sequence_random: s.sequence_random,
             humanize: s.humanize,
             jitter_pct: s.jitter_pct,
             hold_min_ms: s.hold_min_ms,
@@ -984,15 +987,19 @@ impl KlickApp {
             return;
         }
         let next = if snap.active {
-            if self.last_title_update.elapsed() < Duration::from_millis(400)
-                && self.last_window_title.contains("Running")
-            {
-                return;
+            if self.config.settings.click_type == "hold" {
+                format!("{APP_NAME} — Holding")
+            } else {
+                if self.last_title_update.elapsed() < Duration::from_millis(400)
+                    && self.last_window_title.contains("Running")
+                {
+                    return;
+                }
+                format!(
+                    "{APP_NAME} — Running ({} CPS)",
+                    fmt_with_commas(snap.cps as u64)
+                )
             }
-            format!(
-                "{APP_NAME} — Running ({} CPS)",
-                fmt_with_commas(snap.cps as u64)
-            )
         } else if self.pending_start_at.is_some() {
             format!("{APP_NAME} — Arming...")
         } else {
@@ -1006,7 +1013,7 @@ impl KlickApp {
     }
 
     fn hold_duty_cap_ms(&self) -> Option<(f64, f64)> {
-        if !self.config.settings.humanize {
+        if !self.config.settings.humanize || self.config.settings.click_type == "hold" {
             return None;
         }
         let preview_val = sanitize_speed(&self.speed_buf, &self.config.settings.speed_unit)
@@ -1840,6 +1847,7 @@ impl KlickApp {
                 }
             }
             let seq_len = self.config.settings.points.len();
+            let is_hold = self.config.settings.click_type == "hold";
             let sub: Cow<'static, str> = if snap.target > 0 {
                 if snap.target > 9999 {
                     Cow::Owned(format!("{}%", snap.run_clicks * 100 / snap.target))
@@ -1849,6 +1857,8 @@ impl KlickApp {
             } else if snap.target_duration_secs > 0.0 {
                 let rem = (snap.target_duration_secs - snap.elapsed_secs).max(0.0);
                 Cow::Owned(format!("{rem:.1}s"))
+            } else if snap.active && is_hold {
+                Cow::Borrowed("Holding")
             } else if snap.active && self.config.settings.position_mode == "fixed" && seq_len >= 2 {
                 let pt_no = (snap.current_point_idx + 1).min(seq_len);
                 Cow::Owned(format!("#{pt_no}/{seq_len}"))
@@ -1858,12 +1868,21 @@ impl KlickApp {
             let hud_resp = ui
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(
-                        RichText::new(fmt_with_commas(snap.cps as u64))
-                            .font(FontId::monospace(20.0))
-                            .strong()
-                            .color(if active { p.accent } else { p.text }),
-                    );
+                    if active && is_hold {
+                        ui.label(
+                            RichText::new("HOLD")
+                                .font(FontId::monospace(16.0))
+                                .strong()
+                                .color(p.accent),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(fmt_with_commas(snap.cps as u64))
+                                .font(FontId::monospace(20.0))
+                                .strong()
+                                .color(if active { p.accent } else { p.text }),
+                        );
+                    }
                     ui.label(
                         RichText::new(sub.as_ref())
                             .font(FontId::monospace(11.0))
@@ -1925,20 +1944,30 @@ impl KlickApp {
     fn render_telemetry_card(&mut self, ui: &mut Ui, p: &Palette, snap: &EngineSnapshot) {
         let active = snap.active;
         let arming = self.pending_start_at.is_some();
+        let is_hold = self.config.settings.click_type == "hold";
 
         card_frame(p, active).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(fmt_with_commas(snap.cps as u64))
-                        .font(FontId::monospace(27.0))
-                        .strong()
-                        .color(if active { p.accent } else { p.text }),
-                );
+                if active && is_hold {
+                    ui.label(
+                        RichText::new("HOLD")
+                            .font(FontId::monospace(22.0))
+                            .strong()
+                            .color(p.accent),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(fmt_with_commas(snap.cps as u64))
+                            .font(FontId::monospace(27.0))
+                            .strong()
+                            .color(if active { p.accent } else { p.text }),
+                    );
+                }
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    section_title(ui, p, "LIVE CPS");
+                    section_title(ui, p, if active && is_hold { "CONTINUOUS HOLD" } else { "LIVE CPS" });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if snap.target > 0 {
@@ -2099,6 +2128,8 @@ impl KlickApp {
 
     fn render_speed_card(&mut self, ui: &mut Ui, p: &Palette) {
         let editable = !self.engine.is_active() && self.pending_start_at.is_none();
+        let is_hold = self.config.settings.click_type == "hold";
+        let speed_editable = editable && !is_hold;
         card_frame(p, false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             section_title(ui, p, "SPEED & REPEAT");
@@ -2112,8 +2143,8 @@ impl KlickApp {
                 } else {
                     "Interval"
                 };
-                row_label(ui, p, row_lbl, editable);
-                self.edit_number(ui, p, Field::Speed, 74.0, editable);
+                row_label(ui, p, row_lbl, speed_editable);
+                self.edit_number(ui, p, Field::Speed, 74.0, speed_editable);
 
                 let mut unit = SpeedUnit::from_cfg(&self.config.settings.speed_unit);
                 let seg_w = ui.available_width();
@@ -2128,7 +2159,7 @@ impl KlickApp {
                         (SpeedUnit::Min, "min"),
                         (SpeedUnit::Cps, "CPS"),
                     ],
-                    editable,
+                    speed_editable,
                     seg_w,
                 ) {
                     let old_ms = to_interval_ms(
@@ -2145,18 +2176,22 @@ impl KlickApp {
             });
 
             // Live rate hint
-            let preview_val = sanitize_speed(&self.speed_buf, &self.config.settings.speed_unit)
-                .unwrap_or(self.config.settings.speed_value);
-            let hint = effective_rate_hint(
-                preview_val,
-                &self.config.settings.speed_unit,
-                self.config.settings.click_type == "double",
-            );
+            let hint: Cow<'static, str> = if is_hold {
+                Cow::Borrowed("Continuous press · holds until stopped or timer ends")
+            } else {
+                let preview_val = sanitize_speed(&self.speed_buf, &self.config.settings.speed_unit)
+                    .unwrap_or(self.config.settings.speed_value);
+                Cow::Owned(effective_rate_hint(
+                    preview_val,
+                    &self.config.settings.speed_unit,
+                    self.config.settings.click_type == "double",
+                ))
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(row_label_w_pad());
                 ui.label(
-                    RichText::new(hint)
+                    RichText::new(hint.as_ref())
                         .font(FontId::monospace(11.0))
                         .color(p.text_faint),
                 );
@@ -2168,24 +2203,40 @@ impl KlickApp {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 row_label(ui, p, "Repeat", editable);
                 let mut mode = match self.config.settings.repeat_mode.as_str() {
-                    "fixed" => RepeatMode::Fixed,
+                    "fixed" if !is_hold => RepeatMode::Fixed,
                     "timer" => RepeatMode::Timer,
                     _ => RepeatMode::Infinite,
                 };
                 let seg_w = ui.available_width();
-                if segmented_control(
-                    ui,
-                    p,
-                    "repeat_mode_seg",
-                    &mut mode,
-                    &[
-                        (RepeatMode::Infinite, "Infinite"),
-                        (RepeatMode::Fixed, "Fixed"),
-                        (RepeatMode::Timer, "Timer"),
-                    ],
-                    editable,
-                    seg_w,
-                ) {
+                let changed = if is_hold {
+                    segmented_control(
+                        ui,
+                        p,
+                        "repeat_mode_seg",
+                        &mut mode,
+                        &[
+                            (RepeatMode::Infinite, "Infinite"),
+                            (RepeatMode::Timer, "Timer"),
+                        ],
+                        editable,
+                        seg_w,
+                    )
+                } else {
+                    segmented_control(
+                        ui,
+                        p,
+                        "repeat_mode_seg",
+                        &mut mode,
+                        &[
+                            (RepeatMode::Infinite, "Infinite"),
+                            (RepeatMode::Fixed, "Fixed"),
+                            (RepeatMode::Timer, "Timer"),
+                        ],
+                        editable,
+                        seg_w,
+                    )
+                };
+                if changed {
                     self.config.settings.repeat_mode = match mode {
                         RepeatMode::Infinite => "infinite",
                         RepeatMode::Fixed => "fixed",
@@ -2281,7 +2332,7 @@ impl KlickApp {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 row_label(ui, p, "Button", editable);
                 let mut btn = MouseButton::from_str_lossy(&self.config.settings.button);
-                let btn_w = (ui.available_width() - 88.0).max(116.0);
+                let btn_w = (ui.available_width() - 122.0).max(112.0);
                 if segmented_control(
                     ui,
                     p,
@@ -2299,25 +2350,36 @@ impl KlickApp {
                     self.mark_custom();
                 }
 
-                let mut cadence = if self.config.settings.click_type == "double" {
-                    ClickCadence::Double
-                } else {
-                    ClickCadence::Single
+                let mut cadence = match self.config.settings.click_type.as_str() {
+                    "double" => ClickCadence::Double,
+                    "hold" => ClickCadence::Hold,
+                    _ => ClickCadence::Single,
                 };
                 if segmented_control(
                     ui,
                     p,
                     "cadence_seg",
                     &mut cadence,
-                    &[(ClickCadence::Single, "1x"), (ClickCadence::Double, "2x")],
+                    &[
+                        (ClickCadence::Single, "1x"),
+                        (ClickCadence::Double, "2x"),
+                        (ClickCadence::Hold, "Hold"),
+                    ],
                     editable,
-                    82.0,
+                    116.0,
                 ) {
                     self.config.settings.click_type = match cadence {
                         ClickCadence::Single => "single",
                         ClickCadence::Double => "double",
+                        ClickCadence::Hold => "hold",
                     }
                     .to_string();
+                    if cadence == ClickCadence::Hold
+                        && self.config.settings.repeat_mode == "fixed"
+                    {
+                        self.config.settings.repeat_mode = "infinite".to_string();
+                        self.engine.clear_idle_targets();
+                    }
                     self.mark_custom();
                 }
             });
@@ -2396,14 +2458,15 @@ impl KlickApp {
                         };
                         if pick_resp
                             .on_hover_text(
-                                "Pick target screen coordinates (Esc or right-click to cancel)",
+                                "Click to pick · Shift+Click to build a multi-point sequence (Esc or right-click to cancel)",
                             )
                             .clicked()
                             && editable
                         {
                             self.cancel_hotkey_recording();
                             self.picker_target = PickerTarget::SingleFixed;
-                            self.picker.open(None);
+                            self.picker
+                                .open_with_continue(Some("Pick Target".to_string()), true);
                         }
 
                         if ghost_button(ui, p, "+", Vec2::new(28.0, CONTROL_H), editable)
@@ -2426,13 +2489,17 @@ impl KlickApp {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         row_label(ui, p, "Sequence", editable);
                         ui.label(
-                            RichText::new(format!("{pts_len} targets (in order)"))
-                                .font(FontId::proportional(11.5))
-                                .color(p.text_muted),
+                            RichText::new(if self.config.settings.sequence_random {
+                                format!("{pts_len} pts (random)")
+                            } else {
+                                format!("{pts_len} targets (in order)")
+                            })
+                            .font(FontId::proportional(11.5))
+                            .color(p.text_muted),
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            if ghost_button(ui, p, "Clear", Vec2::new(52.0, CONTROL_H), editable)
+                            if ghost_button(ui, p, "Clear", Vec2::new(50.0, CONTROL_H), editable)
                                 .on_hover_text("Revert to a single Fixed XY coordinate")
                                 .clicked()
                                 && editable
@@ -2452,13 +2519,13 @@ impl KlickApp {
                                     ui,
                                     p,
                                     "+ Pick",
-                                    Vec2::new(62.0, CONTROL_H),
+                                    Vec2::new(58.0, CONTROL_H),
                                     false,
                                     11.5,
                                     7,
                                 )
                             } else {
-                                ghost_button(ui, p, "+ Pick", Vec2::new(62.0, CONTROL_H), false)
+                                ghost_button(ui, p, "+ Pick", Vec2::new(58.0, CONTROL_H), false)
                             };
                             if add_resp
                                 .on_hover_text(
@@ -2474,6 +2541,26 @@ impl KlickApp {
                                     true,
                                 );
                             }
+
+                            let ord_lbl = if self.config.settings.sequence_random {
+                                "Random"
+                            } else {
+                                "Order"
+                            };
+                            let ord_tip = if self.config.settings.sequence_random {
+                                "Visit targets in random order (click for sequential)"
+                            } else {
+                                "Visit targets in order (click for random order)"
+                            };
+                            if ghost_button(ui, p, ord_lbl, Vec2::new(56.0, CONTROL_H), editable)
+                                .on_hover_text(ord_tip)
+                                .clicked()
+                                && editable
+                            {
+                                self.config.settings.sequence_random =
+                                    !self.config.settings.sequence_random;
+                                self.mark_custom();
+                            }
                         });
                     });
 
@@ -2484,6 +2571,7 @@ impl KlickApp {
                         MoveLeft(usize),
                         MoveRight(usize),
                         Duplicate(usize),
+                        Reverse,
                     }
                     let mut chip_op: Option<SeqChipOp> = None;
 
@@ -2599,6 +2687,10 @@ impl KlickApp {
                                                                 Some(SeqChipOp::Duplicate(idx));
                                                             ui.close_menu();
                                                         }
+                                                        if ui.button("Reverse order").clicked() {
+                                                            chip_op = Some(SeqChipOp::Reverse);
+                                                            ui.close_menu();
+                                                        }
                                                         ui.separator();
                                                         if ui.button("Re-pick").clicked() {
                                                             chip_op = Some(SeqChipOp::Replace(idx));
@@ -2702,6 +2794,10 @@ impl KlickApp {
                                     self.config.settings.points.insert(idx + 1, pt);
                                     self.mark_custom();
                                 }
+                            }
+                            SeqChipOp::Reverse => {
+                                self.config.settings.points.reverse();
+                                self.mark_custom();
                             }
                         }
                     }
@@ -3062,7 +3158,20 @@ impl KlickApp {
                             });
                         });
 
-                    ui.add_space(14.0);
+                    ui.add_space(10.0);
+                    if ui
+                        .checkbox(
+                            &mut self.config.auto_update_check,
+                            RichText::new("Check for updates on startup")
+                                .font(FontId::proportional(11.5))
+                                .color(p.text_muted),
+                        )
+                        .changed()
+                    {
+                        self.save_config();
+                    }
+
+                    ui.add_space(10.0);
                     let mut keep = true;
                     ui.horizontal(|ui| {
                         let skip_id = ui.make_persistent_id("skip_ver_hov");
@@ -3396,14 +3505,23 @@ impl eframe::App for KlickApp {
                 let xc = x.clamp(-32768, 32767);
                 let yc = y.clamp(-32768, 32767);
                 self.config.settings.position_mode = "fixed".to_string();
-                if self.config.settings.points.is_empty() {
-                    self.config
-                        .settings
-                        .points
-                        .push((self.config.settings.fixed_x, self.config.settings.fixed_y));
-                }
-                if self.config.settings.points.len() < MAX_SEQUENCE_POINTS {
-                    self.config.settings.points.push((xc, yc));
+                if matches!(self.picker_target, PickerTarget::SingleFixed) {
+                    self.config.settings.fixed_x = xc;
+                    self.config.settings.fixed_y = yc;
+                    self.x_buf = xc.to_string();
+                    self.y_buf = yc.to_string();
+                    self.config.settings.points = vec![(xc, yc)];
+                    self.picker_target = PickerTarget::AppendSequence;
+                } else {
+                    if self.config.settings.points.is_empty() {
+                        self.config
+                            .settings
+                            .points
+                            .push((self.config.settings.fixed_x, self.config.settings.fixed_y));
+                    }
+                    if self.config.settings.points.len() < MAX_SEQUENCE_POINTS {
+                        self.config.settings.points.push((xc, yc));
+                    }
                 }
                 self.mark_custom();
                 if self.config.settings.points.len() >= MAX_SEQUENCE_POINTS {
@@ -3417,6 +3535,9 @@ impl eframe::App for KlickApp {
                 }
             }
             PickerOutcome::Cancelled => {
+                if self.config.settings.points.len() == 1 {
+                    self.config.settings.points.clear();
+                }
                 self.picker_target = PickerTarget::SingleFixed;
             }
             PickerOutcome::Pending => {}

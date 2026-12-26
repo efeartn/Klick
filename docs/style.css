@@ -136,6 +136,30 @@ b { color: var(--ink); font-weight: 600 }
 form { display: grid; gap: 1rem; padding: clamp(1.15rem, 2.5vw, 2rem); border-radius: 18px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 12px 48px #0001 }
 .form-head { justify-content: space-between }
 .form-head button { font-size: .9rem; color: var(--accent) }
+.presets { display: flex; flex-wrap: wrap; gap: .45rem }
+.presets button {
+  padding: .3rem .72rem;
+  font-size: .8rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.presets button:hover { border-color: var(--accent); color: var(--accent) }
+.timer-wrap { gap: .6rem }
+.json-preview { border-bottom: none; padding: .2rem 0 0 }
+.json-preview summary { font-size: .85rem; color: var(--muted) }
+.json-preview pre {
+  margin: .65rem 0 0;
+  padding: .85rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-x: auto;
+  font-size: .78rem;
+  line-height: 1.5;
+}
 .inputs, .builder-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem }
 .check { display: flex; align-items: center; gap: .6rem; font-weight: 500; font-size: .88rem; color: var(--muted); cursor: pointer }
 .check input { width: 1rem; height: 1rem; margin: 0; padding: 0; accent-color: var(--accent); flex-shrink: 0 }

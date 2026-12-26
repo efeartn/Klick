@@ -54,7 +54,8 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
 | I want to… | In Klick |
 | --- | --- |
 | Click only while holding a key | Set **Trigger** to **Hold**, then hold **F6**. Release to stop. |
-| Alternate between two positions | Choose **Fixed XY → Pick**, Shift-click the first point and click the second. Set a fixed count of **2** to visit each once. |
+| Keep a mouse button held down | Choose **Hold** beside **1x / 2x**, then start with **F6** or a **Timer**. Release or press **Esc** to let go. |
+| Alternate between two positions | Choose **Fixed XY → Pick**, Shift-click the first point and click the second. Set a fixed count of **2** to visit each once (or toggle **Random**). |
 | Run for 30 seconds | Set **Repeat → Timer** to **30 sec**. Choose an interval and test the stop hotkey first. |
 | Keep the controls out of the way | Switch to **Mini-HUD** for a compact strip with the counter, speed and stop button. |
 
@@ -82,9 +83,9 @@ Release packages are unsigned. Check the [tagged source and assets](https://gith
 | --- | --- |
 | Toggle / Hold | Tap **F6** to start and stop, or select **Hold** to run while pressed. Click the keycap to bind a keyboard key or Mouse4/Mouse5. |
 | Interval / CPS | Enter milliseconds, seconds, minutes or actions per second. The base interval ranges from 1 ms to one hour. Actual speed depends on the OS and target app. |
-| 1x / 2x | A repeat is one action. **2x** sends a pair per action, so five repeats produce ten clicks. Live CPS counts individual clicks. |
+| 1x / 2x / Hold | A repeat is one action. **2x** sends a pair per action, so five repeats produce ten clicks. **Hold** keeps the button pressed continuously until stopped or a timer ends. |
 | Infinite / Fixed / Timer | Stop manually, after a number of actions, or after 0.1 seconds to 24 hours. A stop can interrupt a pair. |
-| Fixed XY | Use **Pick** or type X and Y. Add more points with **+** (**Shift+Click** to keep adding), and right-click sequence chips to reorder, duplicate, or remove. Klick cycles through the list, advancing once per action. **Start** runs immediately in this mode. |
+| Fixed XY | Use **Pick** or type X and Y. **Shift+Click** from **Pick** or **+** to add multiple points in one pass, toggle **Order / Random**, and right-click sequence chips to reorder, reverse, duplicate, or remove. **Start** runs immediately in this mode. |
 | Humanizer | Vary intervals, hold duration and pixel spread. The app shows when the requested hold exceeds the time available. |
 | Number fields | Up and Down adjust the value. Hold Shift for ten steps. Enter applies the value and Esc reverts the edit. |
 | Mini-HUD | Keep the controls on top while you work. Expand to restore the full window. |
@@ -144,7 +145,7 @@ Log out and back in for group membership to take effect.
 
 ## Settings and updates
 
-Klick stores settings in `config.json`. Click totals are session-only. To disable startup release checks, close Klick and set `"auto_update_check": false` in the file.
+Klick stores settings in `config.json`. Click totals are session-only. You can toggle startup release checks inside the update dialog, or close Klick and set `"auto_update_check": false` in the file.
 
 - Windows — `%LOCALAPPDATA%\Klick\config.json`
 - macOS — `~/Library/Application Support/Klick/config.json`

@@ -27,7 +27,16 @@ let preference;
 try { preference = localStorage.getItem("klick-theme"); } catch { /* Storage is optional. */ }
 setTheme(preference ? preference === "light" : matchMedia("(prefers-color-scheme: light)").matches);
 theme.hidden = $(".switch").hidden = false;
-shots.forEach(button => button.onclick = () => showShot(button.dataset.shot));
+shots.forEach((button, idx) => {
+  button.onclick = () => showShot(button.dataset.shot);
+  button.onkeydown = event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = (idx + (event.key === "ArrowRight" ? 1 : -1) + shots.length) % shots.length;
+    showShot(shots[next].dataset.shot);
+    shots[next].focus();
+  };
+});
 theme.onclick = () => {
   const light = !document.documentElement.classList.contains("light");
   setTheme(light);
@@ -51,10 +60,14 @@ if (os) {
 }
 
 const form = $("#builder");
-const { speed, unit, repeat, count, duration, button, action, humanize } = form.elements;
+const { speed, unit, repeat, count, duration, durationUnit, button, action, humanize } = form.elements;
+const speedRow = $("#speedRow");
 const countWrap = $("#countWrap");
 const durationWrap = $("#durationWrap");
+const humanWrap = $("#humanWrap");
 const copyBtn = $("#copyJson");
+const jsonPreview = $("#jsonPreview");
+const fixedOpt = repeat.querySelector('option[value="fixed"]');
 form.hidden = false;
 
 // Match the desktop editor's four decimal places and one-hour interval limit.
@@ -64,10 +77,20 @@ const speedRanges = {
   min: [0.0001, 60],
   cps: [0.0003, 1000]
 };
+const durRanges = { sec: 86400, min: 1440, hr: 24 };
+const durMult = { sec: 1, min: 60, hr: 3600 };
+
+let prevUnit = unit.value;
 
 function toIntervalMs(val, u) {
   if (u === "cps") return 1000 / val;
   return val * ({ ms: 1, sec: 1000, min: 60000 })[u];
+}
+
+function fromIntervalMs(ms, u) {
+  const clamped = Math.min(Math.max(ms, 1), 3600000);
+  const raw = u === "cps" ? 1000 / clamped : clamped / ({ ms: 1, sec: 1000, min: 60000 })[u];
+  return Math.max(Math.round(raw * 10000), 1) / 10000;
 }
 
 function fmtDuration(secs) {
@@ -78,21 +101,22 @@ function fmtDuration(secs) {
 }
 
 function buildProfile() {
+  const isHold = action.value === "hold";
   const base = {
     speed_unit: unit.value,
-    speed_value: speed.valueAsNumber,
-    repeat_mode: repeat.value,
+    speed_value: isHold ? 10 : speed.valueAsNumber,
+    repeat_mode: isHold && repeat.value === "fixed" ? "infinite" : repeat.value,
     button: button.value,
     click_type: action.value,
     position_mode: "cursor",
-    humanize: humanize.checked
+    humanize: !isHold && humanize.checked
   };
-  if (repeat.value === "fixed") base.repeat_count = count.valueAsNumber;
-  if (repeat.value === "timer") {
-    base.duration_unit = "sec";
+  if (base.repeat_mode === "fixed") base.repeat_count = count.valueAsNumber;
+  if (base.repeat_mode === "timer") {
+    base.duration_unit = durationUnit.value;
     base.duration_value = duration.valueAsNumber;
   }
-  if (humanize.checked) {
+  if (base.humanize) {
     base.jitter_pct = 15;
     base.hold_min_ms = 18;
     base.hold_max_ms = 42;
@@ -101,19 +125,74 @@ function buildProfile() {
   return base;
 }
 
-function previewRun() {
+const presets = {
+  five: () => {
+    action.value = "single"; unit.value = "ms"; prevUnit = "ms"; speed.value = 500;
+    repeat.value = "fixed"; count.value = 5; button.value = "left"; humanize.checked = false;
+  },
+  fast: () => {
+    action.value = "single"; unit.value = "cps"; prevUnit = "cps"; speed.value = 500;
+    repeat.value = "infinite"; button.value = "left"; humanize.checked = false;
+  },
+  human: () => {
+    action.value = "single"; unit.value = "cps"; prevUnit = "cps"; speed.value = 12;
+    repeat.value = "infinite"; button.value = "left"; humanize.checked = true;
+  },
+  hold: () => {
+    action.value = "hold"; repeat.value = "timer"; durationUnit.value = "sec";
+    duration.value = 10; button.value = "left"; humanize.checked = false;
+  }
+};
+
+document.querySelectorAll("[data-preset]").forEach(btn => {
+  btn.onclick = () => {
+    presets[btn.dataset.preset]?.();
+    previewRun();
+  };
+});
+
+function previewRun(event) {
+  if (event?.target === unit && unit.value !== prevUnit) {
+    const cur = speed.valueAsNumber;
+    if (Number.isFinite(cur) && cur > 0) {
+      speed.value = fromIntervalMs(toIntervalMs(cur, prevUnit), unit.value);
+    }
+    prevUnit = unit.value;
+  }
+
+  const isHold = action.value === "hold";
+  fixedOpt.disabled = isHold;
+  if (isHold && repeat.value === "fixed") repeat.value = "infinite";
   const mode = repeat.value;
-  countWrap.hidden = count.disabled = mode !== "fixed";
-  durationWrap.hidden = duration.disabled = mode !== "timer";
+
+  speedRow.hidden = speed.disabled = unit.disabled = isHold;
+  humanWrap.hidden = humanize.disabled = isHold;
+  countWrap.hidden = count.disabled = isHold || mode !== "fixed";
+  durationWrap.hidden = duration.disabled = durationUnit.disabled = mode !== "timer";
+
   const [min, max] = speedRanges[unit.value];
   speed.min = min;
   speed.max = max;
   speed.step = "0.0001";
+  const durMax = durRanges[durationUnit.value];
+  duration.max = durMax;
 
   if (!form.checkValidity()) {
-    $("output").value = !speed.validity.valid
+    $("output").value = !isHold && !speed.validity.valid
       ? `Enter a speed from ${min} to ${max} ${unit.value} with up to four decimal places.`
-      : mode === "fixed" ? "Enter a whole count from 1 to 10,000,000." : "Enter 0.1 to 86,400 seconds.";
+      : mode === "fixed" ? "Enter a whole count from 1 to 10,000,000." : `Enter 0.1 to ${durMax.toLocaleString()} ${durationUnit.value}.`;
+    jsonPreview.textContent = "// Fix validation errors above to preview JSON";
+    return;
+  }
+
+  const profile = buildProfile();
+  jsonPreview.textContent = JSON.stringify(profile, null, 2);
+
+  if (isHold) {
+    const durSecs = duration.valueAsNumber * durMult[durationUnit.value];
+    $("output").value = mode === "timer"
+      ? "Hold " + button.value + " button · " + fmtDuration(durSecs)
+      : "Continuous press · holds until stopped";
     return;
   }
 
@@ -122,7 +201,7 @@ function previewRun() {
   const cps = (1000 * multiplier) / intervalMs;
   const [rateVal, rateUnit] = cps >= 1 ? [cps, "s"] : cps >= 1 / 60 ? [cps * 60, "min"] : [cps * 3600, "hr"];
   const rateFmt = rateVal >= 1000 ? Math.round(rateVal).toLocaleString() : Number(rateVal.toFixed(2)).toLocaleString();
-  const rateText = "~" + rateFmt + (rateVal === 1 ? " click/" : " clicks/") + rateUnit;
+  const rateText = "~" + rateFmt + (rateFmt === "1" ? " click/" : " clicks/") + rateUnit;
 
   let summary = rateText;
   if (mode === "fixed") {
@@ -133,7 +212,7 @@ function previewRun() {
     summary = total.toLocaleString() + (total === 1 ? " click" : " clicks") + " · " + rateText;
     if (span > 0) summary += " · ~" + fmtDuration(span);
   } else if (mode === "timer") {
-    summary = "Timer " + fmtDuration(duration.valueAsNumber) + " · " + rateText;
+    summary = "Timer " + fmtDuration(duration.valueAsNumber * durMult[durationUnit.value]) + " · " + rateText;
   } else {
     summary = "Infinite · " + rateText;
   }
@@ -145,7 +224,7 @@ function previewRun() {
 
 form.oninput = previewRun;
 form.onchange = previewRun;
-form.onreset = () => requestAnimationFrame(previewRun);
+form.onreset = () => requestAnimationFrame(() => { prevUnit = "ms"; previewRun(); });
 previewRun();
 
 form.onsubmit = event => {

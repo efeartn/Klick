@@ -22,23 +22,44 @@ fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
-    let mut buf = vec![0u16; 32768];
-    let mut size = (buf.len() * 2) as u32;
+    let key_w = wide(key);
+    let name_w = wide(name);
+    let mut stack = [0u16; 512];
+    let mut size = (stack.len() * 2) as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            wide(key).as_ptr(),
-            wide(name).as_ptr(),
+            key_w.as_ptr(),
+            name_w.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            buf.as_mut_ptr().cast(),
+            stack.as_mut_ptr().cast(),
             &mut size,
         )
     };
-    if status != 0 || size <= 2 {
+    if status == 0 && size > 2 {
+        return Some(OsString::from_wide(&stack[..size as usize / 2 - 1]));
+    }
+    if status != 234 || size <= 2 {
         return None;
     }
-    Some(OsString::from_wide(&buf[..size as usize / 2 - 1]))
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let mut buf_size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key_w.as_ptr(),
+            name_w.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut buf_size,
+        )
+    };
+    if status != 0 || buf_size <= 2 {
+        return None;
+    }
+    Some(OsString::from_wide(&buf[..buf_size as usize / 2 - 1]))
 }
 
 #[cfg(windows)]

@@ -2,6 +2,18 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **Continuous Hold Button Mode (`src/core/clicker.rs`, `src/core/config.rs`, `src/ui/app.rs`)**: Added **`Hold`** alongside `1x` and `2x` to keep a mouse button pressed continuously until stopped, released, timer expiry, or `(0, 0)` corner failsafe. Automatically disables irrelevant CPS controls and shows `HOLD` / `Holding` telemetry & window status.
+- **Random & Reverse Sequence Ordering (`src/core/clicker.rs`, `src/core/config.rs`, `src/ui/app.rs`)**: Added an **`Order` / `Random`** toggle on multi-point sequences (`sequence_random` persisted in JSON profiles) plus **Reverse order** in the sequence chip right-click context menu.
+- **In-App Startup Update Toggle (`src/ui/app.rs`)**: Added a `"Check for updates on startup"` checkbox directly inside the update dialog.
+
+### Fixed & Optimized
+- **Unified `Shift+Click` Sequence Picking (`src/ui/app.rs`)**: Fixed the single-target **`Pick`** button to accept `Shift+Click` directly so users can build multi-point sequences from the first target, matching the README and website walkthrough. Cleans up a lone unconfirmed point if picking is cancelled with `Esc`.
+- **Portable Installer Optimization & Reliability (`src/core/installer.rs`, `installer/portable.ps1`)**: Replaced the `64 KiB` heap registry read buffer with a `1 KiB` stack buffer (`ERROR_MORE_DATA` fallback) and added brief retry handling in `Uninstall-Klick` so a freshly-exiting `--uninstall` parent process does not trigger a spurious lock error.
+- **Website Profile Builder & Accessibility (`docs/index.html`, `docs/site.js`, `docs/style.css`)**: Added automatic speed unit conversion (`ms`/`sec`/`min`/`CPS`), one-click preset pills (`5-Click`, `Fast`, `Humanized`, `Hold`), `Hold button` action support, Timer unit selector (`sec`/`min`/`hr`), live collapsible JSON preview, singular/plural rate fix, and `ArrowLeft`/`ArrowRight` keyboard navigation on the screenshot switcher.
+
 ## [1.3.0] - 2026-12-24
 
 ### Windows setup and removal
