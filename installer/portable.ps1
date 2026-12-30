@@ -12,6 +12,7 @@ $apps = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $key = "$apps\Klick"
 $setupKey = "$apps\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1"
 $user = [Microsoft.Win32.Registry]::CurrentUser
+$machine = [Microsoft.Win32.Registry]::LocalMachine
 $shell = New-Object -ComObject WScript.Shell
 
 function Remove-EmptyFolder($path) {
@@ -20,8 +21,18 @@ function Remove-EmptyFolder($path) {
 }
 
 function Install-Klick {
-    if ($user.OpenSubKey($setupKey) -or $user.OpenSubKey($key)) {
-        throw 'Klick is already registered. Use Klick Setup to repair or upgrade it.'
+    $setupKeyWow = $setupKey -replace '^Software\\', 'Software\WOW6432Node\'
+    foreach ($pair in @(
+        @($user, $setupKey),
+        @($user, $key),
+        @($machine, $setupKey),
+        @($machine, $setupKeyWow)
+    )) {
+        $existing = $pair[0].OpenSubKey($pair[1])
+        if ($existing) {
+            $existing.Close()
+            throw 'Klick is already registered. Use Klick Setup to repair or upgrade it.'
+        }
     }
     $links = @($startLink)
     if ($env:KLICK_DESKTOP -eq '1') {

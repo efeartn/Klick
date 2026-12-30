@@ -519,19 +519,29 @@ if ($swapped) {
         try { [System.IO.File]::Delete($bakExe) } catch {}
     }
     if ($newVer) {
-        foreach ($subPath in @(
-            'Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick',
-            'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1'
+        $estSizeKb = [int][Math]::Ceiling((Get-Item -LiteralPath $dstExe).Length / 1KB)
+        foreach ($hive in @(
+            [Microsoft.Win32.Registry]::CurrentUser,
+            [Microsoft.Win32.Registry]::LocalMachine
         )) {
-            try {
-                $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subPath, $true)
-                if (!$regKey) { continue }
+            foreach ($subPath in @(
+                'Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick',
+                'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1',
+                'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1'
+            )) {
                 try {
-                    $location = [string]$regKey.GetValue('InstallLocation')
-                    if ($location.TrimEnd('\') -ne $dstDir.TrimEnd('\')) { continue }
-                    $regKey.SetValue('DisplayVersion', $newVer)
-                } finally { $regKey.Close() }
-            } catch {}
+                    $regKey = $hive.OpenSubKey($subPath, $true)
+                    if (!$regKey) { continue }
+                    try {
+                        $location = [string]$regKey.GetValue('InstallLocation')
+                        if ($location.TrimEnd('\') -ine $dstDir.TrimEnd('\')) { continue }
+                        $regKey.SetValue('DisplayVersion', $newVer)
+                        if ($null -ne $regKey.GetValue('EstimatedSize')) {
+                            $regKey.SetValue('EstimatedSize', $estSizeKb)
+                        }
+                    } finally { $regKey.Close() }
+                } catch {}
+            }
         }
     }
     Write-Log 'Update installed'

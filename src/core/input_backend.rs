@@ -91,7 +91,7 @@ impl DummyBackend {
         self.events.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_cursor(&self, pos: (i32, i32)) {
         *self.cursor.lock().unwrap_or_else(|e| e.into_inner()) = Some(pos);
     }

@@ -139,11 +139,21 @@ pub fn segmented_control<T: Copy + PartialEq>(
                 p.text_muted
             };
 
+            let max_chars = options
+                .iter()
+                .map(|(_, l)| l.chars().count())
+                .max()
+                .unwrap_or(0) as f32;
+            let font_size = if max_chars * 7.0 + 10.0 > seg_w {
+                10.5
+            } else {
+                12.0
+            };
             painter.text(
                 seg_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(if n >= 3 && seg_w < 68.0 { 10.5 } else { 12.0 }),
+                FontId::proportional(font_size),
                 text_color,
             );
 
@@ -374,22 +384,36 @@ pub fn ghost_button(
     resp
 }
 
-pub fn header_icon_button(
+pub fn toggle_chip_button(
     ui: &mut Ui,
     p: &Palette,
-    kind: HeaderIconKind,
+    text: &str,
+    size: Vec2,
     active: bool,
-    badge: Option<Color32>,
-    tooltip: &str,
+    enabled: bool,
 ) -> egui::Response {
-    let size = Vec2::splat(28.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if resp.hovered() {
+    let (rect, resp) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
-        let fill = if active {
-            p.accent_soft
+        let fill = if !enabled {
+            p.field_disabled
+        } else if active {
+            if resp.is_pointer_button_down_on() {
+                darken_color(p.seg_selected, 8)
+            } else if resp.hovered() {
+                p.seg_selected_hover
+            } else {
+                p.accent_soft
+            }
         } else if resp.is_pointer_button_down_on() {
             p.seg_selected
         } else if resp.hovered() {
@@ -397,26 +421,69 @@ pub fn header_icon_button(
         } else {
             p.field
         };
-        let stroke = Stroke::new(1.0_f32, if active { p.accent } else { p.border });
+        let stroke = if !enabled {
+            p.border
+        } else if active {
+            p.accent
+        } else {
+            p.border_strong
+        };
+        let text_col = if !enabled {
+            p.text_faint
+        } else if active {
+            p.accent
+        } else {
+            p.text
+        };
         ui.painter().rect(
             rect,
             CornerRadius::same(7),
             fill,
-            stroke,
+            Stroke::new(1.0_f32, stroke),
             StrokeKind::Inside,
         );
-        let icon_color = if active { p.accent } else { p.text_muted };
-        paint_header_icon(ui.painter(), rect, kind, icon_color, badge);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(11.5),
+            text_col,
+        );
     }
-    resp.on_hover_text(tooltip)
+    resp
 }
 
-pub fn compact_icon_button(
+pub fn progress_bar(
+    ui: &mut Ui,
+    p: &Palette,
+    frac: f32,
+    height: f32,
+    radius: u8,
+) -> egui::Response {
+    let clamped = frac.clamp(0.0, 1.0);
+    let bar_w = ui.available_width();
+    let (bar_rect, bar_resp) = ui.allocate_exact_size(Vec2::new(bar_w, height), Sense::hover());
+    ui.painter()
+        .rect_filled(bar_rect, CornerRadius::same(radius), p.field);
+    if clamped > 0.0 {
+        let mut fill_rect = bar_rect;
+        fill_rect.max.x = bar_rect.min.x + bar_rect.width() * clamped;
+        ui.painter()
+            .rect_filled(fill_rect, CornerRadius::same(radius), p.accent);
+    }
+    bar_resp
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_icon_button(
     ui: &mut Ui,
     p: &Palette,
     kind: HeaderIconKind,
     size: Vec2,
+    active: bool,
     enabled: bool,
+    badge: Option<Color32>,
+    strong_border: bool,
     tooltip: &str,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
@@ -433,6 +500,8 @@ pub fn compact_icon_button(
     if ui.is_rect_visible(rect) {
         let fill = if !enabled {
             p.field_disabled
+        } else if active {
+            p.accent_soft
         } else if resp.is_pointer_button_down_on() {
             p.seg_selected
         } else if resp.hovered() {
@@ -440,18 +509,62 @@ pub fn compact_icon_button(
         } else {
             p.field
         };
-        let stroke = Stroke::new(1.0_f32, if enabled { p.border_strong } else { p.border });
+        let border_col = if active {
+            p.accent
+        } else if strong_border && enabled {
+            p.border_strong
+        } else {
+            p.border
+        };
         ui.painter().rect(
             rect,
             CornerRadius::same(7),
             fill,
-            stroke,
+            Stroke::new(1.0_f32, border_col),
             StrokeKind::Inside,
         );
-        let icon_color = if enabled { p.text_muted } else { p.text_faint };
-        paint_header_icon(ui.painter(), rect, kind, icon_color, None);
+        let icon_color = if !enabled {
+            p.text_faint
+        } else if active {
+            p.accent
+        } else {
+            p.text_muted
+        };
+        paint_header_icon(ui.painter(), rect, kind, icon_color, badge);
     }
     resp.on_hover_text(tooltip)
+}
+
+pub fn header_icon_button(
+    ui: &mut Ui,
+    p: &Palette,
+    kind: HeaderIconKind,
+    active: bool,
+    badge: Option<Color32>,
+    tooltip: &str,
+) -> egui::Response {
+    paint_icon_button(
+        ui,
+        p,
+        kind,
+        Vec2::splat(28.0),
+        active,
+        true,
+        badge,
+        false,
+        tooltip,
+    )
+}
+
+pub fn compact_icon_button(
+    ui: &mut Ui,
+    p: &Palette,
+    kind: HeaderIconKind,
+    size: Vec2,
+    enabled: bool,
+    tooltip: &str,
+) -> egui::Response {
+    paint_icon_button(ui, p, kind, size, false, enabled, None, true, tooltip)
 }
 
 fn darken_color(c: Color32, amt: u8) -> Color32 {

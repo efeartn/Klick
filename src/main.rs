@@ -123,7 +123,7 @@ fn main() -> eframe::Result<()> {
     }
 
     #[cfg(windows)]
-    core::installer::repair_portable_registration();
+    core::installer::sync_windows_registration();
     cleanup_update_backups();
 
     let mut preview_theme: Option<String> = None;

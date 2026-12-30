@@ -2,6 +2,29 @@
 
 All notable changes to **Klick** are documented in this file.
 
+## [1.4.1] - 2026-12-30
+
+### Fixed
+- **Windows Programs Version Sync (`src/core/installer.rs`, `src/core/updater.rs`, `installer/portable.ps1`, `installer/Klick.iss`)**:
+  - Detected and synced matching `DisplayVersion` (and `EstimatedSize` on self-update) across `HKCU`, `HKLM`, and `HKLM\Software\WOW6432Node` Uninstall keys so upgraded installs no longer stay stuck displaying an older version in Windows Installed Apps.
+  - Updated `installer/portable.ps1` to check `HKLM` and `WOW6432Node` Setup registrations before installing a duplicate copy.
+  - Updated `installer/Klick.iss` so elevated upgrades retire duplicate machine-wide Uninstall entries pointing at the same folder.
+- **Hold Mode Config Sanitization (`src/core/config.rs`, `src/ui/app.rs`)**: Sanitized `click_type: "hold"` + `repeat_mode: "fixed"` to `"infinite"` on load/import and matched the resolved repeat mode in the UI so `Count` never appears during `Hold` mode.
+
+### Changed & Improved
+- **Cleaner UI & Hold Mode Layout (`src/ui/app.rs`, `src/ui/widgets.rs`)**:
+  - Hidden the unused `Interval` row and collapsed/disabled Humanizer (`Off in Hold`) and multi-point sequence controls when `Hold` mode is active.
+  - Fixed `segmented_control` font sizing so `ms | sec | min | CPS` and `1x | 2x | Hold` match neighboring controls (`12 px`).
+  - Added an active accent highlight to the sequence `Order` / `Random` toggle chip and removed the redundant `(in order)` label.
+  - Aligned `Jitter ±` and `Hold Duty` inputs cleanly to the same column, centered the Mini-HUD bar vertically, and skipped flat zero CPS sparkline sampling in `Hold` mode.
+  - Removed the redundant version badge tooltip and guarded the header update button while clicking or arming.
+
+### Optimized & Cleaned Up
+- **Dead Code & Startup Disk Write Removal (`src/core/config.rs`, `src/core/clicker.rs`, `src/core/hotkeys.rs`, `src/core/input_backend.rs`, `src/core/system.rs`, `src/ui/app.rs`, `src/ui/widgets.rs`)**:
+  - Removed unused `last_update_check` persistence (avoiding a `config.json` write on every update check), plus dead helpers (`ClickEngine::new`, `TriggerListener::set_binding`, `executable_dir`), and gated `DummyBackend::set_cursor` under `#[cfg(test)]`.
+  - Changed `vk_to_name` to return `Cow<'static, str>` to eliminate heap allocations for static key names.
+  - Reused `Instant::now()` snapshots in the `ClickEngine` worker hot loop, increased initial CPS timestamp queue capacity to `128`, and deduplicated progress bar, icon button, and transfer progress banner helpers.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added

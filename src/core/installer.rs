@@ -17,10 +17,21 @@ fn wide(value: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
+const PORTABLE_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick";
+#[cfg(windows)]
+const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1";
+#[cfg(windows)]
+const SETUP_UNINSTALL_KEY_WOW64: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1";
+
+#[cfg(windows)]
+fn reg_get_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: &str,
+    name: &str,
+) -> Option<std::ffi::OsString> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
 
     let key_w = wide(key);
     let name_w = wide(name);
@@ -28,7 +39,7 @@ fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
     let mut size = (stack.len() * 2) as u32;
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             key_w.as_ptr(),
             name_w.as_ptr(),
             RRF_RT_REG_SZ,
@@ -47,7 +58,7 @@ fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
     let mut buf_size = (buf.len() * 2) as u32;
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             key_w.as_ptr(),
             name_w.as_ptr(),
             RRF_RT_REG_SZ,
@@ -63,42 +74,88 @@ fn registration_value(key: &str, name: &str) -> Option<std::ffi::OsString> {
 }
 
 #[cfg(windows)]
-fn setup_install_dir() -> Option<PathBuf> {
-    registration_value(
-        r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1",
-        "InstallLocation",
-    ).map(PathBuf::from)
-}
+fn reg_set_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    key: &str,
+    name: &str,
+    value: &str,
+) -> bool {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, REG_SZ};
 
-// The first update to this version is applied by an older updater. Repair
-// only its exact uninstall command, and only from the installed executable.
-#[cfg(windows)]
-pub fn repair_portable_registration() {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
-
-    let Some(dir) = default_install_dir() else {
-        return;
-    };
-    let exe = dir.join(APP_EXE);
-    if std::env::current_exe().ok().as_ref() != Some(&exe) {
-        return;
-    }
-    let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick";
-    let name = "UninstallString";
-    let old = format!("cmd.exe /c rmdir /s /q \"{}\"", dir.display());
-    if registration_value(key, name).as_deref() != Some(std::ffi::OsStr::new(&old)) {
-        return;
-    }
-    let command = wide(&format!("\"{}\" --uninstall", exe.display()));
+    let key_w = wide(key);
+    let name_w = wide(name);
+    let val_w = wide(value);
     unsafe {
         RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            wide(key).as_ptr(),
-            wide(name).as_ptr(),
+            root,
+            key_w.as_ptr(),
+            name_w.as_ptr(),
             REG_SZ,
-            command.as_ptr().cast(),
-            (command.len() * 2) as u32,
-        );
+            val_w.as_ptr().cast(),
+            (val_w.len() * 2) as u32,
+        ) == 0
+    }
+}
+
+#[cfg(windows)]
+fn setup_install_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    for (root, key) in [
+        (HKEY_CURRENT_USER, SETUP_UNINSTALL_KEY),
+        (HKEY_LOCAL_MACHINE, SETUP_UNINSTALL_KEY),
+        (HKEY_LOCAL_MACHINE, SETUP_UNINSTALL_KEY_WOW64),
+    ] {
+        if let Some(loc) = reg_get_string(root, key, "InstallLocation") {
+            return Some(PathBuf::from(loc));
+        }
+    }
+    None
+}
+
+// Repair legacy portable uninstall commands and keep matching DisplayVersion
+// entries in sync with the running executable.
+#[cfg(windows)]
+pub fn sync_windows_registration() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return;
+    };
+
+    if default_install_dir().is_some_and(|dir| paths_equal_ci(&exe, &dir.join(APP_EXE))) {
+        let dir = exe_dir;
+        let old = format!("cmd.exe /c rmdir /s /q \"{}\"", dir.display());
+        if reg_get_string(HKEY_CURRENT_USER, PORTABLE_UNINSTALL_KEY, "UninstallString").as_deref()
+            == Some(std::ffi::OsStr::new(&old))
+        {
+            let command = format!("\"{}\" --uninstall", exe.display());
+            reg_set_string(
+                HKEY_CURRENT_USER,
+                PORTABLE_UNINSTALL_KEY,
+                "UninstallString",
+                &command,
+            );
+        }
+    }
+
+    for (root, key) in [
+        (HKEY_CURRENT_USER, PORTABLE_UNINSTALL_KEY),
+        (HKEY_CURRENT_USER, SETUP_UNINSTALL_KEY),
+        (HKEY_LOCAL_MACHINE, SETUP_UNINSTALL_KEY),
+        (HKEY_LOCAL_MACHINE, SETUP_UNINSTALL_KEY_WOW64),
+    ] {
+        if let Some(loc) = reg_get_string(root, key, "InstallLocation") {
+            if paths_equal_ci(Path::new(&loc), exe_dir) {
+                let cur = reg_get_string(root, key, "DisplayVersion");
+                if cur.as_deref() != Some(std::ffi::OsStr::new(crate::meta::VERSION)) {
+                    let _ = reg_set_string(root, key, "DisplayVersion", crate::meta::VERSION);
+                }
+            }
+        }
     }
 }
 
@@ -122,6 +179,15 @@ pub fn is_installed_in_programs(exe_override: Option<&Path>) -> bool {
         }
     }
     candidates.iter().any(|dir| path_starts_with_ci(&exe, dir))
+}
+
+fn paths_equal_ci(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(std::path::MAIN_SEPARATOR)
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
 }
 
 fn path_starts_with_ci(child: &Path, parent: &Path) -> bool {
@@ -327,6 +393,16 @@ mod tests {
             let desktop = PathBuf::from(r"C:\Temp\Klick\Klick.exe");
             assert!(!is_installed_in_programs(Some(&desktop)));
         }
+    }
+
+    #[test]
+    fn paths_equal_ci_ignores_case_and_trailing_slash() {
+        let sep = std::path::MAIN_SEPARATOR_STR;
+        let a = PathBuf::from(format!("C:{sep}Users{sep}Demo{sep}Klick{sep}"));
+        let b = PathBuf::from(format!("c:{sep}users{sep}demo{sep}klick"));
+        let c = PathBuf::from(format!("c:{sep}users{sep}demo{sep}other"));
+        assert!(paths_equal_ci(&a, &b));
+        assert!(!paths_equal_ci(&a, &c));
     }
 
     #[test]

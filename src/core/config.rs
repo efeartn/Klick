@@ -109,6 +109,9 @@ impl ProfileSettings {
         if !matches!(self.click_type.as_str(), "single" | "double" | "hold") {
             self.click_type = "single".to_string();
         }
+        if self.click_type == "hold" && self.repeat_mode == "fixed" {
+            self.repeat_mode = "infinite".to_string();
+        }
         if !matches!(self.position_mode.as_str(), "cursor" | "fixed") {
             self.position_mode = "cursor".to_string();
         }
@@ -294,7 +297,6 @@ pub struct AppConfig {
     pub hotkey: String,
     pub trigger_mode: String, // toggle | hold
     pub auto_update_check: bool,
-    pub last_update_check: f64,
     pub skipped_version: String,
     pub settings: ProfileSettings,
     pub custom: ProfileSettings,
@@ -313,7 +315,6 @@ impl Default for AppConfig {
             hotkey: "f6".to_string(),
             trigger_mode: "toggle".to_string(),
             auto_update_check: true,
-            last_update_check: 0.0,
             skipped_version: String::new(),
             settings: ProfileSettings::default(),
             custom: ProfileSettings::default(),
@@ -399,11 +400,6 @@ impl AppConfig {
         }
         if let Some(v) = obj.get("auto_update_check").and_then(Value::as_bool) {
             cfg.auto_update_check = v;
-        }
-        if let Some(v) = obj.get("last_update_check").and_then(Value::as_f64) {
-            if v.is_finite() {
-                cfg.last_update_check = v;
-            }
         }
         if let Some(v) = obj.get("skipped_version").and_then(Value::as_str) {
             cfg.skipped_version = v.to_string();
@@ -593,6 +589,12 @@ mod tests {
             "settings": { "speed_value": 50000.0, "speed_unit": "cps" }
         }));
         assert_eq!(cps_cap.settings.speed_value, 1000.0);
+
+        let hold_fixed = AppConfig::from_json_lenient(&serde_json::json!({
+            "settings": { "click_type": "hold", "repeat_mode": "fixed" }
+        }));
+        assert_eq!(hold_fixed.settings.click_type, "hold");
+        assert_eq!(hold_fixed.settings.repeat_mode, "infinite");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use rand::Rng;
 use rand_distr::{Distribution, Normal, Triangular};
 
 use crate::core::config::MAX_SEQUENCE_POINTS;
-use crate::core::input_backend::{create_native_backend, InputBackend, MouseButton};
+use crate::core::input_backend::{InputBackend, MouseButton};
 use crate::core::timing::{HighResolutionTimer, StopSignal};
 use crate::core::validation::{MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 
@@ -174,11 +174,6 @@ pub struct ClickEngine {
 }
 
 impl ClickEngine {
-    #[allow(dead_code)]
-    pub fn new(on_stopped: Option<StoppedCallback>) -> Self {
-        Self::with_backend(Arc::from(create_native_backend()), on_stopped)
-    }
-
     pub fn with_backend(
         backend: Arc<dyn InputBackend>,
         on_stopped: Option<StoppedCallback>,
@@ -292,7 +287,9 @@ impl ClickEngine {
         {
             let mut t = self.timing.lock().unwrap_or_else(|e| e.into_inner());
             t.timestamps.clear();
-            t.timestamps.reserve(64);
+            if t.timestamps.capacity() < 128 {
+                t.timestamps.reserve(128);
+            }
             t.run_start = Some(Instant::now());
             t.last_elapsed_secs = 0.0;
         }
@@ -468,15 +465,17 @@ impl ClickEngine {
         }
 
         'run: while !stop.is_set() {
-            if end_deadline.is_some_and(|end| Instant::now() >= end) {
+            let iter_now = Instant::now();
+            if end_deadline.is_some_and(|end| iter_now >= end) {
                 reason = StopReason::Completed;
                 break;
             }
             let mut cached_pos: Option<(i32, i32)> = None;
             if check_corner
-                && last_corner_check.is_none_or(|t| t.elapsed() >= CORNER_CHECK_INTERVAL)
+                && last_corner_check
+                    .is_none_or(|t| iter_now.saturating_duration_since(t) >= CORNER_CHECK_INTERVAL)
             {
-                last_corner_check = Some(Instant::now());
+                last_corner_check = Some(iter_now);
                 cached_pos = self.backend.position();
                 if cached_pos.is_some_and(|(x, y)| {
                     is_in_failsafe_corner(x, y, CORNER_FAILSAFE_PX, virtual_origin)
@@ -537,6 +536,7 @@ impl ClickEngine {
                 }
             }
 
+            let mut last_click_at: Option<Instant> = None;
             for idx in 0..clicks_per_action {
                 if stop.is_set() {
                     break 'run;
@@ -562,9 +562,11 @@ impl ClickEngine {
                     double_gap_s
                 };
 
+                let click_now = Instant::now();
+                last_click_at = Some(click_now);
                 self.click_count.fetch_add(1, Ordering::Relaxed);
                 self.run_clicks.fetch_add(1, Ordering::Relaxed);
-                self.record_timestamp(Instant::now());
+                self.record_timestamp(click_now);
 
                 if stop.is_set() || (idx + 1 < clicks_per_action && !wait(gap_s)) {
                     break 'run;
@@ -585,7 +587,11 @@ impl ClickEngine {
             } else {
                 period
             };
-            let now = Instant::now();
+            let now = if !use_hold && clicks_per_action == 1 {
+                last_click_at.unwrap_or_else(Instant::now)
+            } else {
+                Instant::now()
+            };
             if next_deadline + period < now {
                 next_deadline = now;
             }

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.4.0"
+  #define AppVersion "1.4.1"
 #endif
 
 #define AppName "Klick"
@@ -67,6 +67,7 @@ Type: files; Name: "{app}\{#AppExeName}.klbak"
 [Code]
 const
   PortableKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Klick';
+  SetupKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B4E9A21F-6C3D-4B8E-9A12-7E5C4D2F8B01}_is1';
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
@@ -77,6 +78,17 @@ begin
      RegQueryStringValue(HKCU, PortableKey, 'InstallLocation', Location) and
      (CompareText(RemoveBackslashUnlessRoot(Location), ExpandConstant('{app}')) = 0) then
     RegDeleteKeyIncludingSubkeys(HKCU, PortableKey);
+
+  { If elevated, retire any duplicate machine-wide Setup entry pointing at the same folder. }
+  if (CurStep = ssPostInstall) and IsAdmin then
+  begin
+    if RegQueryStringValue(HKLM32, SetupKey, 'InstallLocation', Location) and
+       (CompareText(RemoveBackslashUnlessRoot(Location), ExpandConstant('{app}')) = 0) then
+      RegDeleteKeyIncludingSubkeys(HKLM32, SetupKey);
+    if RegQueryStringValue(HKLM64, SetupKey, 'InstallLocation', Location) and
+       (CompareText(RemoveBackslashUnlessRoot(Location), ExpandConstant('{app}')) = 0) then
+      RegDeleteKeyIncludingSubkeys(HKLM64, SetupKey);
+  end;
 end;
 
 function InitializeUninstall(): Boolean;

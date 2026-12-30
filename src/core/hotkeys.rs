@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,7 @@ pub enum TriggerEvent {
 
 pub type TriggerCallback = Arc<dyn Fn(TriggerEvent) + Send + Sync>;
 
-pub fn vk_to_name(vk: u32) -> Option<String> {
+pub fn vk_to_name(vk: u32) -> Option<Cow<'static, str>> {
     let s: &str = match vk {
         8 => "backspace",
         9 => "tab",
@@ -41,7 +42,7 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         91 => "cmd",
         92 => "cmd_r",
         93 => "menu",
-        112..=135 => return Some(format!("f{}", vk - 111)),
+        112..=135 => return Some(Cow::Owned(format!("f{}", vk - 111))),
         144 => "num_lock",
         145 => "scroll_lock",
         160 => "shift",
@@ -81,11 +82,11 @@ pub fn vk_to_name(vk: u32) -> Option<String> {
         222 => "'",
         223 => "oem_8",
         226 => "oem_102",
-        0x30..=0x39 => return Some(((vk as u8) as char).to_string()),
-        0x41..=0x5A => return Some(((vk as u8 as char).to_ascii_lowercase()).to_string()),
+        0x30..=0x39 => return Some(Cow::Owned(((vk as u8) as char).to_string())),
+        0x41..=0x5A => return Some(Cow::Owned(((vk as u8 as char).to_ascii_lowercase()).to_string())),
         _ => return None,
     };
-    Some(s.to_string())
+    Some(Cow::Borrowed(s))
 }
 
 fn oem_name_to_vk(name: &str) -> Option<u32> {
@@ -156,7 +157,7 @@ pub fn normalize_binding(binding: &str, default: &str) -> String {
                     return default.to_string();
                 }
                 if let Some(name) = vk_to_name(vk) {
-                    return name;
+                    return name.into_owned();
                 }
             }
         }
@@ -462,18 +463,6 @@ impl TriggerListener {
             .clone()
     }
 
-    #[allow(dead_code)]
-    pub fn set_binding(&self, binding: &str) -> String {
-        let normalized = normalize_binding(binding, "f6");
-        {
-            let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            st.binding = normalized.clone();
-            st.held = false;
-        }
-        self.backend.notify_config_changed();
-        normalized
-    }
-
     pub fn set_recording(&self, active: bool) {
         {
             let mut st = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -631,7 +620,7 @@ mod platform {
                 };
                 if let Some(is_down) = pressed {
                     let key_name =
-                        vk_to_name(kb.vkCode).unwrap_or_else(|| format!("vk{}", kb.vkCode));
+                        vk_to_name(kb.vkCode).unwrap_or_else(|| Cow::Owned(format!("vk{}", kb.vkCode)));
                     let ctx = ctx_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if let Some(c) = ctx {
                         dispatch_input(&c.shared, &c.callback, &key_name, is_down);

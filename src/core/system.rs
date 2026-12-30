@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 use crate::meta::APP_NAME;
@@ -144,11 +143,4 @@ pub fn cleanup_update_backups() {
             let _ = fs::remove_file(&bak);
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn executable_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
